@@ -1,5 +1,7 @@
-// Dual-origin static CORS server for Meridian Research Hub (127.0.0.1:4173)
-// and Veritas Compliance Peer (localhost:4174).
+// 3-Origin static CORS server for:
+// - Meridian Research Hub   (127.0.0.1:4173)
+// - Veritas Compliance Peer (localhost:4174)
+// - Kestrel Provenance Peer (127.0.0.1:4175)
 import http from 'node:http';
 import { readFile, stat, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -70,6 +72,7 @@ export async function startStaticCorsServer(folder, host, port) {
         'Cache-Control': 'no-store',
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Access-Control-Expose-Headers': 'Access-Control-Allow-Origin',
       };
       requestLog.push({
         method: req.method,
@@ -105,10 +108,18 @@ export async function startStaticCorsServer(folder, host, port) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const rootDir = path.resolve(import.meta.dirname, '..');
   const distDir = path.join(rootDir, 'dist');
-  const peerDir = path.join(distDir, 'peers', 'veritas');
+  const veritasDir = path.join(distDir, 'peers', 'veritas');
+  const kestrelDir = path.join(distDir, 'peers', 'kestrel');
   const hub = await startStaticCorsServer(distDir, '127.0.0.1', 4173);
-  const peer = await startStaticCorsServer(peerDir, 'localhost', 4174);
+  const veritas = await startStaticCorsServer(veritasDir, 'localhost', 4174);
+  const kestrel = await startStaticCorsServer(kestrelDir, '127.0.0.1', 4175);
   console.log(`Meridian Research Hub:   ${hub.origin}/`);
-  console.log(`Veritas Compliance Peer: ${peer.origin}/veritas_compliance_peer`);
-  console.log('Press Ctrl+C to stop both nodes.');
+  console.log(`Veritas Compliance Peer: ${veritas.origin}/veritas_compliance_peer`);
+  console.log(`Kestrel Provenance Peer: ${kestrel.origin}/kestrel_provenance_peer`);
+  console.log(
+    `3-Origin Demo URL:       ${hub.origin}/?peer=${encodeURIComponent(
+      `${veritas.origin}/veritas_compliance_peer`
+    )}&kestrel=${encodeURIComponent(`${kestrel.origin}/kestrel_provenance_peer`)}`
+  );
+  console.log('Press Ctrl+C to stop all three nodes.');
 }

@@ -30,7 +30,7 @@ export function TopBar({
 
           <button
             type="button"
-            className="btn"
+            className="btn whitespace-nowrap"
             onClick={onOpenInference}
             data-testid="open-inference-drawer"
           >
@@ -41,7 +41,7 @@ export function TopBar({
 
           <button
             type="button"
-            className="btn"
+            className="btn whitespace-nowrap"
             onClick={onOpenProtocol}
             data-testid="open-protocol-drawer"
           >

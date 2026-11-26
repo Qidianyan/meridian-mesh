@@ -1,12 +1,16 @@
-// Runs the official Open Agentic Web check_partner.mjs validator against BOTH
-// Meridian Research Hub and Veritas Compliance Peer served over real CORS HTTP.
+// Runs the official Open Agentic Web check_partner.mjs validator against ALL THREE
+// independent nodes served on 3 distinct local origins with CORS headers:
+// 1. Meridian Research Hub   (127.0.0.1)
+// 2. Veritas Compliance Peer (localhost)
+// 3. Kestrel Provenance Peer (127.0.0.1 on distinct port)
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { startStaticCorsServer } from './serve-mesh.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const distDir = path.join(root, 'dist');
-const peerDir = path.join(distDir, 'peers', 'veritas');
+const veritasDir = path.join(distDir, 'peers', 'veritas');
+const kestrelDir = path.join(distDir, 'peers', 'kestrel');
 const officialChecker = path.resolve(
   root,
   '..',
@@ -40,18 +44,24 @@ function runNodeScript(args) {
 }
 
 const hub = await startStaticCorsServer(distDir, '127.0.0.1', 0);
-const peer = await startStaticCorsServer(peerDir, 'localhost', 0);
+const veritas = await startStaticCorsServer(veritasDir, 'localhost', 0);
+const kestrel = await startStaticCorsServer(kestrelDir, '127.0.0.1', 0);
 
 try {
   const checks = [
     {
-      label: 'Meridian Research Hub (from Veritas origin)',
+      label: '1/3 Meridian Research Hub (from Veritas origin)',
       url: `${hub.origin}/meridian_research_hub`,
-      origin: peer.origin,
+      origin: veritas.origin,
     },
     {
-      label: 'Veritas Compliance Peer (from Meridian origin)',
-      url: `${peer.origin}/veritas_compliance_peer`,
+      label: '2/3 Veritas Compliance Peer (from Meridian origin)',
+      url: `${veritas.origin}/veritas_compliance_peer`,
+      origin: hub.origin,
+    },
+    {
+      label: '3/3 Kestrel Provenance Peer (from Meridian origin)',
+      url: `${kestrel.origin}/kestrel_provenance_peer`,
       origin: hub.origin,
     },
   ];
@@ -64,9 +74,10 @@ try {
     }
   }
   console.log(
-    '\nINTEROP PASS: Both Meridian Research Hub and Veritas Compliance Peer passed official check_partner.mjs with 0 errors.'
+    '\nINTEROP PASS (3/3): Meridian Research Hub, Veritas Compliance Peer, and Kestrel Provenance Peer all passed official check_partner.mjs with 0 errors.'
   );
 } finally {
   await hub.close();
-  await peer.close();
+  await veritas.close();
+  await kestrel.close();
 }

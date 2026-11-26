@@ -1,0 +1,83 @@
+{
+  "brand": "Kestrel Provenance Peer",
+  "spec_profile": "worldwide-agentic-web/mvp-0.3",
+  "networks": [
+    {
+      "name": "kestrel_provenance_peer",
+      "front_man": "kestrel_attestor",
+      "hocon": "./kestrel_provenance_peer.network.json",
+      "description": "Independent Open Agentic Web provenance & SBOM attestation peer verifying SLSA build integrity, CycloneDX/SPDX SBOM manifests, and immutable SHA-256 artifact digests.",
+      "tags": [
+        "provenance-peer",
+        "slsa",
+        "sbom",
+        "mvp-0.3",
+        "callable-peer"
+      ],
+      "sample_queries": [
+        "Verify SLSA provenance and CycloneDX SBOM attestation for an agentic bundle",
+        "Confirm immutable SHA-256 artifact digest chain across federated peer nodes"
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://peer-advisory-router.kestrel.invalid/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1",
+    "note": "Informational peer router only. Callers MUST retain their active router and MUST NOT send visitor keys to Kestrel."
+  },
+  "allowed_peers": [],
+  "peer_policy": {
+    "mode": "closed",
+    "deny_origins": [],
+    "require_explicit_consent": true,
+    "sly_data_default": "deny",
+    "note": "Leaf provenance peer. Receives only explicitly allowlisted artifact_hash and sbom_format context after visitor consent."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "kestrel_provenance_peer",
+    "front_man": "kestrel_attestor",
+    "available": false,
+    "reason": "Static CORS-enabled peer node sharing read-only provenance attestation checks through its action bridge."
+  },
+  "theme": {
+    "primary": "#3D6B52",
+    "canvas": "#FAF8F4"
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "kestrel_provenance_peer",
+        "front_man": "kestrel_attestor",
+        "aliases": [
+          "kestrel_provenance_peer",
+          "kestrel_attestor"
+        ],
+        "url": "kestrel_provenance_peer"
+      }
+    ],
+    "imports": [],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": false,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  },
+  "actions": {
+    "version": 1,
+    "module": "./bridge/bridge-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "inspect_sbom_profiles",
+      "verify_artifact_provenance"
+    ]
+  }
+}

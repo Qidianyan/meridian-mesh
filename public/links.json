@@ -2,7 +2,8 @@
   "version": 1,
   "networks": {
     "meridian_research_hub": {
-      "veritas_compliance_peer": "./peers/veritas/veritas_compliance_peer"
+      "veritas_compliance_peer": "./peers/veritas/veritas_compliance_peer",
+      "kestrel_provenance_peer": "./peers/kestrel/kestrel_provenance_peer"
     }
   }
 }

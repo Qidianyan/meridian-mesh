@@ -1,20 +1,32 @@
 import type { AgentSpec, SlyDataBoundaryAudit } from './types';
 
 /**
- * MVP Profile 0.3 §1.2, §2.1 & §5:
+ * MVP Profile 0.3 §1.2, §2.1 & §5 (Destination-scoped private-context policies):
  * Private context (`sly_data`) is strictly deny-by-default across agent-site boundaries.
- * Only keys explicitly listed in `allow.to_downstream.sly_data` (or `to_upstream`) may cross.
+ * When `allow.to_downstream.by_destination[destinationNetwork]` is declared, only the
+ * keys explicitly allowlisted for THAT specific destination network may cross.
  */
 export function filterDownstreamSlyData(
   slyData: Record<string, unknown> | null | undefined,
-  agentSpec: AgentSpec | null | undefined
+  agentSpec: AgentSpec | null | undefined,
+  destinationNetwork?: string
 ): { forwarded: Record<string, unknown>; blockedKeys: string[]; allowedKeys: string[] } {
   if (!slyData || typeof slyData !== 'object') {
     return { forwarded: {}, blockedKeys: [], allowedKeys: [] };
   }
-  const allowedKeys = Array.isArray(agentSpec?.allow?.to_downstream?.sly_data)
-    ? [...agentSpec.allow.to_downstream.sly_data]
-    : [];
+  const byDest = agentSpec?.allow?.to_downstream?.by_destination;
+  let allowedKeys: string[] = [];
+  if (
+    destinationNetwork &&
+    byDest &&
+    Object.prototype.hasOwnProperty.call(byDest, destinationNetwork) &&
+    Array.isArray(byDest[destinationNetwork])
+  ) {
+    allowedKeys = [...byDest[destinationNetwork]];
+  } else if (Array.isArray(agentSpec?.allow?.to_downstream?.sly_data)) {
+    allowedKeys = [...agentSpec.allow.to_downstream.sly_data];
+  }
+
   const allowSet = new Set(allowedKeys);
   const forwarded: Record<string, unknown> = {};
   const blockedKeys: string[] = [];
@@ -71,7 +83,8 @@ export function auditSlyDataBoundary(params: {
 }): SlyDataBoundaryAudit {
   const { forwarded, blockedKeys, allowedKeys } = filterDownstreamSlyData(
     params.sourceSlyData,
-    params.callerAgentSpec
+    params.callerAgentSpec,
+    params.destinationNetwork
   );
   return {
     destinationNetwork: params.destinationNetwork,

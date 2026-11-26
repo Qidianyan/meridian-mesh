@@ -1,0 +1,11 @@
+{
+  "networks": [
+    {
+      "name": "kestrel_provenance_peer"
+    }
+  ],
+  "actions": {
+    "version": 1,
+    "module": "./bridge-actions.js"
+  }
+}

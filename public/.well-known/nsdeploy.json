@@ -15,6 +15,10 @@
     {
       "reference": "veritas_compliance_peer",
       "default_target": "./peers/veritas/veritas_compliance_peer"
+    },
+    {
+      "reference": "kestrel_provenance_peer",
+      "default_target": "./peers/kestrel/kestrel_provenance_peer"
     }
   ],
   "link_updates": {

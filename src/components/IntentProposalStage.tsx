@@ -3,42 +3,30 @@ import type { LoadedCallerNode } from '../runtime/engine';
 import type { OrchestrationProposal } from '../runtime/types';
 import { BoundaryShieldIcon } from './MeridianMark';
 
-function safePeerHost(rawUrl: string): string {
-  try {
-    return new URL(rawUrl, 'http://localhost').host;
-  } catch {
-    return rawUrl.slice(0, 32);
-  }
-}
-
 export interface IntentPreset {
   id: string;
   label: string;
-  scope: string;
   intent: string;
 }
 
 export const INTENT_PRESETS: IntentPreset[] = [
   {
     id: 'eu-ai-act',
-    label: 'EU AI Act Art. 50 Transparency',
-    scope: 'Art. 50/53 + MVP 0.3 provenance',
+    label: 'EU AI Act + SLSA Provenance',
     intent:
-      'Audit our EU AI Act Art. 50 transparency dossier with Veritas Compliance Peer and issue a verifiable receipt',
+      'Audit our EU AI Act Art. 50 transparency dossier across Veritas Compliance Peer and Kestrel Provenance Peer and issue a verifiable receipt',
   },
   {
     id: 'supply-chain',
-    label: 'Supply-Chain Provenance Audit',
-    scope: 'NIST AI RMF + Trust Boundary',
+    label: 'Supply-Chain SBOM Attestation',
     intent:
-      'Cross-check supply-chain provenance disclosures against MVP Profile 0.3 trust boundary requirements',
+      'Cross-check supply-chain SLSA provenance and SBOM disclosures against MVP Profile 0.3 trust boundary requirements',
   },
   {
     id: 'cors-sly-data',
     label: 'CORS & sly_data Isolation Check',
-    scope: 'Zero-key browser isolation check',
     intent:
-      'Evaluate Open Agentic Web CORS isolation and sly_data redaction readiness for a public medical research site',
+      'Evaluate Open Agentic Web CORS isolation and per-destination sly_data redaction readiness for a public medical research site',
   },
 ];
 
@@ -53,7 +41,7 @@ interface IntentProposalStageProps {
   onSelectPeerMode: (mode: 'cohosted' | 'cross-origin' | 'custom') => void;
   onReviewAndRun: () => void;
   isRunning: boolean;
-  sessionTrusted: boolean;
+  allHopsTrusted: boolean;
   onRevokeTrust: () => void;
 }
 
@@ -68,7 +56,7 @@ export function IntentProposalStage({
   onSelectPeerMode,
   onReviewAndRun,
   isRunning,
-  sessionTrusted,
+  allHopsTrusted,
   onRevokeTrust,
 }: IntentProposalStageProps) {
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -76,11 +64,18 @@ export function IntentProposalStage({
     onCompileIntent();
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter' && event.nativeEvent.isComposing) {
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
+      onCompileIntent();
     }
   };
+
+  const callerAlwaysBlocked = proposal
+    ? proposal.hops[0]?.slyDataAudit.blockedKeys.filter(
+        (key) => !proposal.hops.some((h) => h.slyDataAudit.allowedKeys.includes(key))
+      ) ?? []
+    : [];
 
   return (
     <>
@@ -90,7 +85,7 @@ export function IntentProposalStage({
             Verify federated web agents inside your browser
           </h1>
           <p className="intent-lead">
-            Compile an auditable cross-site plan, approve the trust boundary before contacting Veritas Peer, and seal a local SHA-256 receipt.
+            Compile a 3-node multi-hop plan, approve each peer trust boundary before contact, and seal a tamper-evident SHA-256 receipt locally.
           </p>
         </div>
 
@@ -102,8 +97,8 @@ export function IntentProposalStage({
             </span>
           </div>
           <div className="coord-row">
-            <span className="coord-label">Execution scope</span>
-            <span className="coord-value">Tab-scoped browser runtime</span>
+            <span className="coord-label">Federation</span>
+            <span className="coord-value">3-node · 2-hop browser</span>
           </div>
           <div className="coord-row">
             <span className="coord-label">Manifest SHA-256</span>
@@ -119,10 +114,10 @@ export function IntentProposalStage({
           <label htmlFor="protocol-intent-input" className="sr-only">
             Protocol audit task intent
           </label>
-          <input
+          <textarea
             id="protocol-intent-input"
-            className="composer-input"
-            type="text"
+            rows={2}
+            className="composer-textarea"
             value={intentInput}
             onChange={(e) => onIntentInputChange(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -160,16 +155,16 @@ export function IntentProposalStage({
           <div className="sheet-header">
             <div>
               <h2 id="proposal-heading" className="sheet-heading">
-                Pre-validated cross-site orchestration proposal
+                Pre-validated 3-node orchestration proposal
               </h2>
               <p className="sheet-subtitle">
-                Compiled locally from <span className="mono">agent-manifest.json</span>; zero outbound packets sent to peer yet.
+                Compiled locally from <span className="mono">agent-manifest.json</span>; zero outbound packets sent to any peer yet.
               </p>
             </div>
 
             <div className="peer-target-selector">
               <label htmlFor="peer-target-select" className="coord-label">
-                Peer endpoint
+                Mesh topology
               </label>
               <select
                 id="peer-target-select"
@@ -180,13 +175,9 @@ export function IntentProposalStage({
                 }
                 data-testid="peer-mode-select"
               >
-                <option value="cohosted">Co-hosted Peer (./peers/veritas)</option>
-                <option value="cross-origin">Cross-Origin Peer (localhost:4174)</option>
-                {customPeerUrl && (
-                  <option value="custom">
-                    Cross-Origin Peer ({safePeerHost(customPeerUrl)})
-                  </option>
-                )}
+                <option value="cohosted">3-Node Mesh (Co-hosted)</option>
+                <option value="cross-origin">3-Node Mesh (4174 + 4175)</option>
+                {customPeerUrl && <option value="custom">3-Node Mesh (Live Origins)</option>}
               </select>
             </div>
           </div>
@@ -200,31 +191,30 @@ export function IntentProposalStage({
               <ul className="agent-lineup">
                 <li>
                   <span className="mono">meridian_orchestrator</span>
-                  <span className="agent-role-note">Front agent · planner</span>
+                  <span className="agent-role-note">Front agent · 2-hop planner</span>
                 </li>
                 <li>
                   <span className="mono">evidence_synthesizer</span>
-                  <span className="agent-role-note">Internal claim extractor</span>
+                  <span className="agent-role-note">Claim &amp; SBOM extractor</span>
                 </li>
                 <li>
                   <span className="mono">policy_guard</span>
-                  <span className="agent-role-note">Allowlist &amp; sly_data filter</span>
+                  <span className="agent-role-note">Per-peer sly_data firewall</span>
                 </li>
               </ul>
 
               <div className="sly-grid">
                 <div>
-                  <div className="sly-col-label allow">sly_data allowlist (downstream)</div>
+                  <div className="sly-col-label allow">Per-peer sly_data isolation</div>
                   <ul className="sly-keys">
-                    {proposal.slyDataAudit.allowedKeys.map((key) => (
-                      <li key={key}>{key}</li>
-                    ))}
+                    <li>Veritas: audit_scope, jurisdiction</li>
+                    <li>Kestrel: artifact_hash, sbom_format</li>
                   </ul>
                 </div>
                 <div>
-                  <div className="sly-col-label deny">sly_data blocked (deny-by-default)</div>
+                  <div className="sly-col-label deny">Always blocked (caller secrets)</div>
                   <ul className="sly-keys">
-                    {proposal.slyDataAudit.blockedKeys.map((key) => (
+                    {callerAlwaysBlocked.map((key) => (
                       <li key={key}>{key}</li>
                     ))}
                   </ul>
@@ -234,27 +224,34 @@ export function IntentProposalStage({
 
             <div className="boundary-column peer-col">
               <div className="col-title-row">
-                <h3 className="col-heading">Federated Peer · {proposal.peerLabel}</h3>
-                <span className="origin-tag">{proposal.peerOrigin}</span>
+                <h3 className="col-heading">Federated Hops · Veritas + Kestrel</h3>
+                <span className="origin-tag">2 independent consent gates</span>
               </div>
 
-              <ul className="agent-lineup">
-                <li>
-                  <span className="mono">{proposal.peerNetworkName}</span>
-                  <span className="agent-role-note">Exact manifest match required</span>
-                </li>
-                <li>
-                  <span className="mono">veritas_auditor &rarr; clause_checker</span>
-                  <span className="agent-role-note">Runs inside caller browser</span>
-                </li>
-              </ul>
+              <div className="hop-card-list">
+                {proposal.hops.map((hop) => (
+                  <div key={hop.peerReference} className="hop-row" data-testid={`proposal-hop-${hop.hopIndex}`}>
+                    <div className="hop-row-head">
+                      <span className="mono">
+                        Hop {hop.hopIndex}: {hop.peerNetworkName}
+                      </span>
+                      <span className="origin-tag">{hop.peerOrigin}</span>
+                    </div>
+                    <div className="hop-row-meta">
+                      <span>{hop.agentFlowLabel}</span>
+                      <span className="hop-sly-allow mono">
+                        allow: {hop.slyDataAudit.allowedKeys.join(', ')}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
 
               <div>
-                <div className="sly-col-label peer">Required peer permissions</div>
+                <div className="sly-col-label peer">Trust boundary guarantees</div>
                 <ul className="permission-list">
-                  {proposal.peerPermissions.slice(0, 3).map((perm) => (
-                    <li key={perm}>{perm}</li>
-                  ))}
+                  <li>Public CORS GET only (<span className="mono">credentials: omit</span>, zero BYOK key to peers)</li>
+                  <li>Each hop enforces isolated destination-scoped <span className="mono">sly_data</span> allowlists</li>
                 </ul>
               </div>
             </div>
@@ -268,14 +265,14 @@ export function IntentProposalStage({
               <span>
                 Limits:{' '}
                 <strong>
-                  {proposal.budgetLimits.maxSteps} steps / {proposal.budgetLimits.maxRemoteCalls} remote /{' '}
-                  {Math.round(proposal.budgetLimits.maxExecutionMs / 1000)}s
+                  {proposal.budgetLimits.maxSteps} steps / {proposal.budgetLimits.maxRemoteCalls} remote / depth{' '}
+                  {proposal.budgetLimits.maxCompositionDepth}
                 </strong>
               </span>
             </div>
 
             <div className="proposal-cta-group">
-              {sessionTrusted && (
+              {allHopsTrusted && (
                 <button type="button" className="btn btn-ghost" onClick={onRevokeTrust}>
                   Revoke session trust
                 </button>
@@ -290,9 +287,9 @@ export function IntentProposalStage({
                 <BoundaryShieldIcon />
                 <span>
                   {isRunning
-                    ? 'Executing mesh…'
-                    : sessionTrusted
-                      ? 'Run Mesh (Origin Trusted)'
+                    ? 'Executing 3-node mesh…'
+                    : allHopsTrusted
+                      ? 'Run 3-Node Mesh'
                       : 'Review Boundary & Run Mesh'}
                 </span>
               </button>

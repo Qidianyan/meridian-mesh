@@ -6,12 +6,14 @@ import { findLocalChromium, MACOS_SAFE_CHROMIUM_ARGS } from '../scripts/chrome-f
 import { startStaticCorsServer } from '../scripts/serve-mesh.mjs';
 
 const ROOT_DIR = path.resolve(__dirname, '..');
-const PEER_DIR = path.join(ROOT_DIR, 'public', 'peers', 'veritas');
+const VERITAS_DIR = path.join(ROOT_DIR, 'public', 'peers', 'veritas');
+const KESTREL_DIR = path.join(ROOT_DIR, 'public', 'peers', 'kestrel');
 
-describe('Playwright Cross-Origin E2E — Meridian Hub <-> Veritas Peer', () => {
+describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Kestrel', () => {
   let viteServer: Awaited<ReturnType<typeof createServer>>;
   let hubOrigin = '';
-  let peerServer: Awaited<ReturnType<typeof startStaticCorsServer>>;
+  let veritasServer: Awaited<ReturnType<typeof startStaticCorsServer>>;
+  let kestrelServer: Awaited<ReturnType<typeof startStaticCorsServer>>;
   let browser: Awaited<ReturnType<typeof chromium.launch>>;
 
   beforeAll(async () => {
@@ -25,7 +27,8 @@ describe('Playwright Cross-Origin E2E — Meridian Hub <-> Veritas Peer', () => 
     const port = typeof addr === 'object' && addr ? addr.port : 4173;
     hubOrigin = `http://127.0.0.1:${port}`;
 
-    peerServer = await startStaticCorsServer(PEER_DIR, 'localhost', 0);
+    veritasServer = await startStaticCorsServer(VERITAS_DIR, 'localhost', 0);
+    kestrelServer = await startStaticCorsServer(KESTREL_DIR, '127.0.0.1', 0);
 
     browser = await chromium.launch({
       executablePath: findLocalChromium(),
@@ -36,13 +39,17 @@ describe('Playwright Cross-Origin E2E — Meridian Hub <-> Veritas Peer', () => 
 
   afterAll(async () => {
     await browser?.close();
-    await peerServer?.close();
+    await kestrelServer?.close();
+    await veritasServer?.close();
     await viteServer?.close();
   });
 
-  it('enforces pre-consent zero-contact, fails closed on decline, and verifies cross-origin CORS execution on allow-once', async () => {
-    peerServer.requestLog.length = 0;
-    const peerNetworkUrl = `${peerServer.origin}/veritas_compliance_peer`;
+  it('executes full 3-origin 2-hop consent, differentiated sly_data, tamper check & restore, and irreversible export', async () => {
+    veritasServer.requestLog.length = 0;
+    kestrelServer.requestLog.length = 0;
+    const veritasUrl = `${veritasServer.origin}/veritas_compliance_peer`;
+    const kestrelUrl = `${kestrelServer.origin}/kestrel_provenance_peer`;
+
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -50,41 +57,70 @@ describe('Playwright Cross-Origin E2E — Meridian Hub <-> Veritas Peer', () => 
       if (m.type() === 'error') errors.push(m.text());
     });
 
-    await page.goto(`${hubOrigin}/?peer=${encodeURIComponent(peerNetworkUrl)}`, {
-      waitUntil: 'networkidle',
-    });
-
-    await page.waitForSelector('[data-testid="orchestration-proposal"]');
-    expect(peerServer.requestLog).toHaveLength(0);
-
-    // Open Trust Boundary Consent <dialog> and Decline -> zero peer requests!
-    await page.click('[data-testid="review-and-run-btn"]');
-    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"]');
-    await page.click('[data-testid="consent-decline-btn"]');
-    await page.waitForSelector('[data-testid="outcome-status-badge"]');
-    expect(await page.textContent('[data-testid="outcome-status-badge"]')).toContain('Declined');
-    expect(peerServer.requestLog).toHaveLength(0);
-
-    // Re-open Consent <dialog> and Allow Once -> real CORS GETs with zero Authorization header!
-    await page.click('[data-testid="review-and-run-btn"]');
-    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"]');
-    await page.click('[data-testid="consent-allow-once-btn"]');
-    await page.waitForSelector('[data-outcome-status="verified"]');
-    await page.waitForSelector('[data-testid="verifiable-receipt"]');
-    expect(await page.textContent('[data-testid="outcome-status-badge"]')).toContain('Verified');
-    expect(peerServer.requestLog.some((r) => r.path === '/agent-manifest.json')).toBe(true);
-    expect(
-      peerServer.requestLog.some((r) => r.path === '/veritas_compliance_peer.network.json')
-    ).toBe(true);
-    expect(peerServer.requestLog.every((r) => !r.authorizationPresent)).toBe(true);
-
-    // Live Web Crypto SHA-256 verification inside browser
-    await page.click('[data-testid="verify-receipt-btn"]');
-    expect(await page.textContent('[data-testid="verify-receipt-status"]')).toContain(
-      'SHA-256 verified cleanly'
+    await page.goto(
+      `${hubOrigin}/?peer=${encodeURIComponent(veritasUrl)}&kestrel=${encodeURIComponent(kestrelUrl)}`,
+      { waitUntil: 'networkidle' }
     );
 
-    // Irreversible local site action confirmation <dialog> for exporting receipt JSON
+    await page.waitForSelector('[data-testid="orchestration-proposal"]');
+    expect(veritasServer.requestLog).toHaveLength(0);
+    expect(kestrelServer.requestLog).toHaveLength(0);
+
+    // 1. Open Hop 1 Trust Boundary <dialog> and Decline -> zero requests to EITHER peer!
+    await page.click('[data-testid="review-and-run-btn"]');
+    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="1"]');
+    expect(await page.textContent('[data-testid="trust-consent-dialog"]')).toContain('audit_scope, jurisdiction');
+    await page.click('[data-testid="consent-decline-btn"]');
+    await page.waitForSelector('[data-outcome-status="declined"]');
+    expect(veritasServer.requestLog).toHaveLength(0);
+    expect(kestrelServer.requestLog).toHaveLength(0);
+
+    // 2. Re-run -> Approve Hop 1 (Veritas) -> Approve Hop 2 (Kestrel) -> 3-Node Verified Receipt!
+    await page.click('[data-testid="review-and-run-btn"]');
+    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="1"]');
+    await page.click('[data-testid="consent-allow-once-btn"]');
+
+    // Hop 2 dialog pops with Kestrel origin and Kestrel-only sly_data keys!
+    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="2"]');
+    const hop2Text = await page.textContent('[data-testid="trust-consent-dialog"]');
+    expect(hop2Text).toContain('Kestrel Provenance Peer');
+    expect(hop2Text).toContain('artifact_hash, sbom_format');
+    await page.click('[data-testid="consent-allow-once-btn"]');
+
+    await page.waitForSelector('[data-outcome-status="verified"]');
+    await page.waitForSelector('[data-testid="verifiable-receipt"]');
+    expect(await page.textContent('[data-testid="outcome-status-badge"]')).toContain('Verified · 3 Nodes');
+
+    // Prove both remote origins received real CORS GETs with ZERO Authorization headers
+    expect(veritasServer.requestLog.some((r) => r.path === '/agent-manifest.json')).toBe(true);
+    expect(
+      veritasServer.requestLog.some((r) => r.path === '/veritas_compliance_peer.network.json')
+    ).toBe(true);
+    expect(kestrelServer.requestLog.some((r) => r.path === '/agent-manifest.json')).toBe(true);
+    expect(
+      kestrelServer.requestLog.some((r) => r.path === '/kestrel_provenance_peer.network.json')
+    ).toBe(true);
+    expect(veritasServer.requestLog.every((r) => !r.authorizationPresent)).toBe(true);
+    expect(kestrelServer.requestLog.every((r) => !r.authorizationPresent)).toBe(true);
+
+    // 3. Live Web Crypto SHA-256 verification + Tamper Simulation + Restore Sealed
+    await page.click('[data-testid="verify-receipt-btn"]');
+    expect(await page.getAttribute('[data-testid="verify-receipt-status"]', 'data-verify-kind')).toBe('ok');
+
+    await page.click('[data-testid="toggle-tamper-btn"]');
+    expect(await page.getAttribute('[data-testid="verify-receipt-status"]', 'data-verify-kind')).toBe(
+      'tampered'
+    );
+    expect(await page.textContent('[data-testid="verify-receipt-status"]')).toContain(
+      'Tamper detected · Digest mismatch'
+    );
+    expect(await page.isDisabled('[data-testid="export-receipt-btn"]')).toBe(true);
+
+    await page.click('[data-testid="toggle-tamper-btn"]');
+    expect(await page.getAttribute('[data-testid="verify-receipt-status"]', 'data-verify-kind')).toBe('ok');
+    expect(await page.isDisabled('[data-testid="export-receipt-btn"]')).toBe(false);
+
+    // 4. Irreversible local site action confirmation <dialog> for exporting receipt JSON
     await page.click('[data-testid="export-receipt-btn"]');
     await page.waitForSelector('dialog[open][data-testid="export-confirm-dialog"]');
     await page.click('[data-testid="confirm-export-btn"]');
@@ -96,14 +132,61 @@ describe('Playwright Cross-Origin E2E — Meridian Hub <-> Veritas Peer', () => 
     await page.close();
   }, 30_000);
 
-  it('opens Protocol & BYOK drawers, supports Escape close, discards unsaved draft on reopen, and survives malformed ?peer param', async () => {
+  it('seals partial fail-closed receipt and sends zero requests to Kestrel when Hop 2 is declined', async () => {
+    veritasServer.requestLog.length = 0;
+    kestrelServer.requestLog.length = 0;
+    const veritasUrl = `${veritasServer.origin}/veritas_compliance_peer`;
+    const kestrelUrl = `${kestrelServer.origin}/kestrel_provenance_peer`;
+
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    // Malformed ?peer= URL must never crash initial render
-    await page.goto(`${hubOrigin}/?peer=http://%5Binvalid`, { waitUntil: 'networkidle' });
+    await page.goto(
+      `${hubOrigin}/?peer=${encodeURIComponent(veritasUrl)}&kestrel=${encodeURIComponent(kestrelUrl)}`,
+      { waitUntil: 'networkidle' }
+    );
+    await page.waitForSelector('[data-testid="orchestration-proposal"]');
+
+    await page.click('[data-testid="review-and-run-btn"]');
+    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="1"]');
+    await page.click('[data-testid="consent-allow-once-btn"]');
+
+    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="2"]');
+    await page.click('[data-testid="consent-decline-btn"]');
+
+    await page.waitForSelector('[data-outcome-status="partial"]');
+    expect(await page.textContent('[data-testid="outcome-status-badge"]')).toContain('Partial · Fail Closed');
+    expect(veritasServer.requestLog.length).toBeGreaterThanOrEqual(2);
+    expect(kestrelServer.requestLog).toHaveLength(0);
+
+    await page.close();
+  }, 25_000);
+
+  it('runs Live Spec Auditor inside Protocol Drawer across live cross-origin Veritas & Kestrel peers', async () => {
+    const veritasUrl = `${veritasServer.origin}/veritas_compliance_peer`;
+    const kestrelUrl = `${kestrelServer.origin}/kestrel_provenance_peer`;
+
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(
+      `${hubOrigin}/?peer=${encodeURIComponent(veritasUrl)}&kestrel=${encodeURIComponent(kestrelUrl)}`,
+      { waitUntil: 'networkidle' }
+    );
     await page.waitForSelector('[data-testid="orchestration-proposal"]');
 
     await page.click('[data-testid="open-protocol-drawer"]');
     await page.waitForSelector('[data-testid="protocol-drawer"]');
+    await page.click('[data-testid="tab-spec-auditor"]');
+
+    await page.click('[data-testid="audit-quick-kestrel"]');
+    await page.waitForSelector(
+      `[data-testid="spec-audit-report"][data-overall-status="PASS"][data-audited-origin="${kestrelServer.origin}"]`
+    );
+    expect(await page.textContent('[data-testid="spec-audit-report"]')).toContain('8 PASS / 0 WARN / 0 FAIL');
+
+    await page.click('[data-testid="audit-quick-veritas"]');
+    await page.waitForSelector(
+      `[data-testid="spec-audit-report"][data-overall-status="PASS"][data-audited-origin="${veritasServer.origin}"]`
+    );
+    expect(await page.textContent('[data-testid="spec-audit-report"]')).toContain('8 PASS / 0 WARN / 0 FAIL');
+
     await page.click('[data-testid="tab-public-json"]');
     expect(await page.textContent('[data-testid="protocol-json-viewer"]')).toContain(
       'meridian_research_hub'
@@ -111,15 +194,23 @@ describe('Playwright Cross-Origin E2E — Meridian Hub <-> Veritas Peer', () => 
     await page.keyboard.press('Escape');
     expect(await page.locator('[data-testid="protocol-drawer"]').count()).toBe(0);
 
+    await page.close();
+  }, 25_000);
+
+  it('discards unsaved BYOK draft on Escape, auto-detects Otari EU, and survives malformed ?peer/?kestrel params', async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(`${hubOrigin}/?peer=http://%5Binvalid&kestrel=not-valid`, {
+      waitUntil: 'networkidle',
+    });
+    await page.waitForSelector('[data-testid="orchestration-proposal"]');
+
     await page.click('[data-testid="open-inference-drawer"]');
     await page.waitForSelector('[data-testid="inference-drawer"]');
-    // Type unsaved key, press Escape, reopen -> unsaved draft must be discarded!
     await page.fill('[data-testid="byok-key-input"]', 'otk_v1_eu_unsaved_draft');
     await page.keyboard.press('Escape');
     await page.click('[data-testid="open-inference-drawer"]');
     expect(await page.inputValue('[data-testid="byok-key-input"]')).toBe('');
 
-    // Now test real save & clear
     await page.fill('[data-testid="byok-key-input"]', 'otk_v1_eu_sample_key_9999');
     expect(await page.inputValue('[data-testid="byok-baseurl-input"]')).toBe(
       'https://eu.api.otari.ai/api/v1'
@@ -131,7 +222,7 @@ describe('Playwright Cross-Origin E2E — Meridian Hub <-> Veritas Peer', () => 
     await page.close();
   }, 20_000);
 
-  it('runs fail-closed conformance probes in UI and preserves zero overflow on 390px mobile', async () => {
+  it('renders multi-line intent textarea cleanly on 390px mobile with zero overflow and working probes', async () => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.goto(`${hubOrigin}/`, { waitUntil: 'networkidle' });
     await page.waitForSelector('[data-testid="orchestration-proposal"]');
@@ -141,10 +232,12 @@ describe('Playwright Cross-Origin E2E — Meridian Hub <-> Veritas Peer', () => 
     );
     expect(overflow).toBe(false);
 
+    const textareaBox = await page.locator('[data-testid="intent-input"]').boundingBox();
+    expect(textareaBox).not.toBeNull();
+    expect(textareaBox!.height).toBeGreaterThanOrEqual(52);
+
     await page.click('[data-testid="run-probe-malformed-network"]');
-    expect(await page.textContent('[data-testid="probe-result-malformed-network"]')).toContain(
-      'PASS'
-    );
+    expect(await page.textContent('[data-testid="probe-result-malformed-network"]')).toContain('PASS');
 
     await page.close();
   }, 20_000);

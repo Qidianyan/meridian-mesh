@@ -49,15 +49,16 @@ export function TrustConsentDialog({ request, onDecide }: TrustConsentDialogProp
       className="meridian-dialog"
       aria-labelledby={titleId}
       data-testid="trust-consent-dialog"
+      data-hop-index={request?.hopIndex ?? 0}
     >
       {request && (
         <>
           <div className="dialog-head">
             <h1 id={titleId} className="dialog-title">
-              Approve cross-site peer contact
+              Hop {request.hopIndex} of {request.totalHops} · Approve {request.peerLabel}
             </h1>
             <p className="dialog-subtitle">
-              No request has been sent to this peer origin yet. Review the destination, bounded prompt, and private context boundary before execution.
+              No request has been sent to this peer origin yet. Review the destination, bounded prompt, and destination-scoped sly_data boundary before execution.
             </p>
           </div>
 
@@ -97,7 +98,7 @@ export function TrustConsentDialog({ request, onDecide }: TrustConsentDialogProp
             </div>
 
             <div>
-              <div className="dialog-fact-label" style={{ marginBottom: '6px' }}>
+              <div className="dialog-fact-label" style={{ marginBottom: '4px' }}>
                 Bounded request preview (&le;140 chars)
               </div>
               <p className="dialog-quote">{request.requestPreview}</p>
@@ -128,7 +129,7 @@ export function TrustConsentDialog({ request, onDecide }: TrustConsentDialogProp
               className="btn btn-primary"
               data-testid="consent-allow-once-btn"
             >
-              Allow Once &amp; Run Peer
+              Allow Once &amp; Run Hop {request.hopIndex}
             </button>
           </form>
         </>

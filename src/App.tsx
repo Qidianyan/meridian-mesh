@@ -21,12 +21,11 @@ import type {
   OrchestrationProposal,
   TrustBoundaryConsentRequest,
 } from './runtime/types';
-
 import { parsePeerNetworkUrl } from './runtime/validator';
 
-function getValidInitialPeerParam(): string | null {
+function getValidQueryPeerParam(paramName: string): string | null {
   if (typeof window === 'undefined') return null;
-  const raw = new URLSearchParams(window.location.search).get('peer')?.trim();
+  const raw = new URLSearchParams(window.location.search).get(paramName)?.trim();
   if (!raw) return null;
   try {
     return parsePeerNetworkUrl(raw, window.location.href).url;
@@ -36,22 +35,32 @@ function getValidInitialPeerParam(): string | null {
 }
 
 export function App() {
-  const initialPeer = useMemo(() => getValidInitialPeerParam(), []);
+  const initialVeritas = useMemo(() => getValidQueryPeerParam('peer'), []);
+  const initialKestrel = useMemo(() => getValidQueryPeerParam('kestrel'), []);
   const engineRef = useRef<MeridianMeshEngine | null>(null);
   if (!engineRef.current) {
-    engineRef.current = new MeridianMeshEngine({ peerUrlOverride: initialPeer });
+    engineRef.current = new MeridianMeshEngine({
+      peerUrlOverride: initialVeritas,
+      kestrelUrlOverride: initialKestrel,
+    });
   }
   const inFlightRef = useRef(false);
+  const consentResolverRef = useRef<((decision: ConsentDecision) => void) | null>(null);
 
   const [callerNode, setCallerNode] = useState<LoadedCallerNode | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const [inferenceProfile, setInferenceProfile] = useState<InferenceProfile>(() => loadInferenceProfile());
   const [intentInput, setIntentInput] = useState(INTENT_PRESETS[0].intent);
   const [peerMode, setPeerMode] = useState<'cohosted' | 'cross-origin' | 'custom'>(() => {
-    if (initialPeer) return initialPeer.includes('localhost:4174') ? 'cross-origin' : 'custom';
+    if (initialVeritas || initialKestrel) {
+      if (initialVeritas?.includes('localhost:4174') && (!initialKestrel || initialKestrel.includes(':4175'))) {
+        return 'cross-origin';
+      }
+      return 'custom';
+    }
     return 'cohosted';
   });
-  const [customPeerUrl, setCustomPeerUrl] = useState<string>(() => initialPeer ?? '');
+  const [customPeerUrl, setCustomPeerUrl] = useState<string>(() => initialVeritas ?? initialKestrel ?? '');
 
   const [proposal, setProposal] = useState<OrchestrationProposal | null>(null);
   const [consentRequest, setConsentRequest] = useState<TrustBoundaryConsentRequest | null>(null);
@@ -109,10 +118,13 @@ export function App() {
     setPeerMode(mode);
     if (mode === 'cohosted') {
       engine.setPeerUrlOverride(null);
+      engine.setKestrelUrlOverride(null);
     } else if (mode === 'cross-origin') {
       engine.setPeerUrlOverride('http://localhost:4174/veritas_compliance_peer');
+      engine.setKestrelUrlOverride('http://127.0.0.1:4175/kestrel_provenance_peer');
     } else if (customPeerUrl) {
-      engine.setPeerUrlOverride(customPeerUrl);
+      engine.setPeerUrlOverride(initialVeritas || customPeerUrl);
+      engine.setKestrelUrlOverride(initialKestrel);
     }
     recompileProposal();
   };
@@ -125,46 +137,44 @@ export function App() {
     recompileProposal();
   };
 
-  const runWithDecision = useCallback(
-    async (activeProposal: OrchestrationProposal, decision: ConsentDecision) => {
-      if (inFlightRef.current) return;
-      inFlightRef.current = true;
-      const engine = engineRef.current!;
-      setIsRunning(true);
-      setExportStatusMessage(null);
-      try {
-        const result = await engine.executeProposal(activeProposal, decision, inferenceProfile);
-        setOutcome(result);
-        setNetworkLogs((prev) => [...prev, ...result.networkLogs]);
-        setSessionTrustRevision((v) => v + 1);
-      } finally {
-        inFlightRef.current = false;
-        setIsRunning(false);
-      }
-    },
-    [inferenceProfile]
+  const requestInteractiveConsent = useCallback(
+    (req: TrustBoundaryConsentRequest): Promise<ConsentDecision> =>
+      new Promise<ConsentDecision>((resolve) => {
+        consentResolverRef.current = resolve;
+        setConsentRequest(req);
+      }),
+    []
   );
 
-  const handleReviewAndRun = () => {
-    if (inFlightRef.current || isRunning) return;
-    const engine = engineRef.current!;
-    if (!proposal) return;
-    if (engine.isOriginSessionTrusted(proposal.peerOrigin)) {
-      void runWithDecision(proposal, 'allow-session');
-      return;
+  const handleConsentDecision = useCallback((decision: ConsentDecision) => {
+    const resolver = consentResolverRef.current;
+    consentResolverRef.current = null;
+    setConsentRequest(null);
+    if (resolver) {
+      resolver(decision);
     }
-    setConsentRequest(engine.buildConsentRequest(proposal));
-  };
+  }, []);
 
-  const handleConsentDecision = useCallback(
-    (decision: ConsentDecision) => {
-      const activeProposal = consentRequest?.proposal;
-      setConsentRequest(null);
-      if (!activeProposal) return;
-      void runWithDecision(activeProposal, decision);
-    },
-    [consentRequest, runWithDecision]
-  );
+  const handleReviewAndRun = useCallback(async () => {
+    if (inFlightRef.current || !proposal) return;
+    inFlightRef.current = true;
+    const engine = engineRef.current!;
+    setIsRunning(true);
+    setExportStatusMessage(null);
+    try {
+      const result = await engine.executeMultiHopProposal(
+        proposal,
+        requestInteractiveConsent,
+        inferenceProfile
+      );
+      setOutcome(result);
+      setNetworkLogs((prev) => [...prev, ...result.networkLogs]);
+      setSessionTrustRevision((v) => v + 1);
+    } finally {
+      inFlightRef.current = false;
+      setIsRunning(false);
+    }
+  }, [inferenceProfile, proposal, requestInteractiveConsent]);
 
   const handleSaveProfile = (next: InferenceProfile) => {
     const saved = saveInferenceProfile(next);
@@ -205,11 +215,14 @@ export function App() {
     );
   };
 
-  const sessionTrusted = useMemo(() => {
+  const allHopsTrusted = useMemo(() => {
     void sessionTrustRevision;
     if (!proposal || !engineRef.current) return false;
-    return engineRef.current.isOriginSessionTrusted(proposal.peerOrigin);
+    return proposal.hops.every((hop) => engineRef.current!.isOriginSessionTrusted(hop.peerOrigin));
   }, [proposal, sessionTrustRevision]);
+
+  const veritasQuickUrl = proposal?.hops[0]?.peerNetworkUrl ?? './peers/veritas/veritas_compliance_peer';
+  const kestrelQuickUrl = proposal?.hops[1]?.peerNetworkUrl ?? './peers/kestrel/kestrel_provenance_peer';
 
   return (
     <>
@@ -236,9 +249,9 @@ export function App() {
           peerMode={peerMode}
           customPeerUrl={customPeerUrl}
           onSelectPeerMode={handleSelectPeerMode}
-          onReviewAndRun={handleReviewAndRun}
+          onReviewAndRun={() => void handleReviewAndRun()}
           isRunning={isRunning}
-          sessionTrusted={sessionTrusted}
+          allHopsTrusted={allHopsTrusted}
           onRevokeTrust={() => {
             engineRef.current?.revokeSessionConsent();
             setSessionTrustRevision((v) => v + 1);
@@ -259,12 +272,12 @@ export function App() {
       </main>
 
       <footer className="footer-bar">
-        <span>Meridian Mesh · Open Agentic Web MVP Profile 0.3 static browser node</span>
+        <span>Meridian Mesh · Open Agentic Web MVP Profile 0.3 3-node static mesh</span>
         <div className="footer-links">
           <a href="./agent-manifest.json">agent-manifest.json</a>
           <a href="./meridian_research_hub.network.json">network.json</a>
-          <a href="./links.json">links.json</a>
-          <a href="./peers/veritas/">Veritas Compliance Peer</a>
+          <a href="./peers/veritas/">Veritas Peer</a>
+          <a href="./peers/kestrel/">Kestrel Peer</a>
           <a href="./runtime.js">runtime.js (ESM)</a>
         </div>
       </footer>
@@ -282,11 +295,12 @@ export function App() {
         open={protocolDrawerOpen}
         onClose={() => setProtocolDrawerOpen(false)}
         callerNode={callerNode}
-        peerManifest={outcome?.peerManifest}
-        peerNetwork={outcome?.peerNetwork}
+        peerArtifacts={outcome?.peerArtifacts ?? []}
         networkLogs={networkLogs}
         activeRouterLabel={effectiveRouter.activeRouterLabel}
-        onInspectCustomPeer={(url) => engineRef.current!.inspectCustomPeerUrl(url)}
+        veritasQuickUrl={veritasQuickUrl}
+        kestrelQuickUrl={kestrelQuickUrl}
+        onAuditLiveSite={(url) => engineRef.current!.auditLiveSite(url)}
         onBindCustomPeer={handleBindCustomPeer}
       />
 

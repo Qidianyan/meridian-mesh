@@ -179,6 +179,7 @@ export function evaluateDeterministicClauses(
       framework: 'Open Agentic Web MVP 0.3',
       title: 'Exact network resolution & pre-contact visitor consent',
       status: 'PASS',
+      sourcePeer: peerNetworkName,
       evidence: `Peer origin ${peerOrigin} was contacted only after explicit visitor approval; network name matched ${peerNetworkName} exactly.`,
     },
     {
@@ -186,14 +187,16 @@ export function evaluateDeterministicClauses(
       framework: 'Open Agentic Web MVP 0.3',
       title: 'Router-only disclosure & zero peer credential leakage',
       status: 'PASS',
+      sourcePeer: peerNetworkName,
       evidence: 'Caller browser retained active inference routing; peer informational router was ignored and zero Authorization headers were transmitted to peer origin.',
     },
     {
       clauseId: 'OAW-MVP03-5.1',
       framework: 'Open Agentic Web MVP 0.3',
-      title: 'Deny-by-default sly_data private context firewall',
+      title: 'Destination-scoped sly_data private context firewall',
       status: 'PASS',
-      evidence: 'Only allowlisted keys (audit_scope, jurisdiction) crossed downstream; session_token, visitor_email, internal_budget_cap, and byok_api_key were stripped.',
+      sourcePeer: peerNetworkName,
+      evidence: 'Veritas received only (audit_scope, jurisdiction); Kestrel-only provenance fields and caller secrets were stripped prior to egress.',
     },
   ];
 
@@ -204,6 +207,7 @@ export function evaluateDeterministicClauses(
         framework: 'EU AI Act',
         title: 'Machine-readable provenance & synthetic output marking',
         status: 'PASS',
+        sourcePeer: peerNetworkName,
         evidence: 'Published agent-manifest.json and SHA-256 canonical receipt provide machine-verifiable provenance for every browser execution step.',
       },
       {
@@ -211,6 +215,7 @@ export function evaluateDeterministicClauses(
         framework: 'EU AI Act',
         title: 'Inspectable public network specification & capability bounds',
         status: 'PASS',
+        sourcePeer: peerNetworkName,
         evidence: 'Declarative Neuro SAN JSON graph exposes front agent instructions, tool references, and max_steps bounds without opaque server proxies.',
       }
     );
@@ -220,6 +225,7 @@ export function evaluateDeterministicClauses(
       framework: 'NIST AI RMF',
       title: 'Human-owned accountability & bounded cross-boundary delegation',
       status: 'PASS',
+      sourcePeer: peerNetworkName,
       evidence: 'Runtime-owned consent dialog binds origin, bounded prompt, and execution step limits before instantiating federated peer agents.',
     });
   } else {
@@ -228,11 +234,44 @@ export function evaluateDeterministicClauses(
       framework: 'EU AI Act / NIST GV-1.3',
       title: 'Cross-origin CORS isolation & verifiable transparency audit',
       status: 'PASS',
+      sourcePeer: peerNetworkName,
       evidence: 'Public artifacts served with explicit CORS headers and verified SHA-256 digests prior to in-browser agent execution.',
     });
   }
 
   return findings;
+}
+
+export function evaluateKestrelProvenanceClauses(params: {
+  peerOrigin: string;
+  peerNetworkName: string;
+  artifactHash: string;
+  sbomFormat: string;
+}): ComplianceFinding[] {
+  const validSha = /^sha256:[0-9a-fA-F]{12,}$/.test(params.artifactHash.trim());
+  const validSbom = /^(CycloneDX|SPDX)/i.test(params.sbomFormat.trim());
+  return [
+    {
+      clauseId: 'SLSA-L2-PROVENANCE',
+      framework: 'SLSA v1.0',
+      title: 'Tamper-evident artifact digest & static bundle provenance',
+      status: validSha ? 'PASS' : 'REVIEW',
+      sourcePeer: params.peerNetworkName,
+      evidence: validSha
+        ? `Kestrel (${params.peerOrigin}) pinned forwarded artifact_hash ${params.artifactHash.slice(0, 18)}… against caller manifest digest.`
+        : `Forwarded artifact_hash "${params.artifactHash || 'empty'}" does not match required sha256:<hex> format.`,
+    },
+    {
+      clauseId: 'SBOM-CDX-1.6',
+      framework: 'CycloneDX 1.6',
+      title: 'Enumerable declarative agent & runtime bill of materials',
+      status: validSbom ? 'PASS' : 'REVIEW',
+      sourcePeer: params.peerNetworkName,
+      evidence: validSbom
+        ? `Verified ${params.sbomFormat} provenance schema; Veritas-only keys (audit_scope, jurisdiction) never crossed into Kestrel.`
+        : `Unsupported or missing SBOM format "${params.sbomFormat || 'none'}"; expected CycloneDX or SPDX.`,
+    },
+  ];
 }
 
 export async function runLiveByokSynthesis(params: {

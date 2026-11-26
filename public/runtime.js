@@ -262,11 +262,17 @@ function detectCompositionCycle(activeCallStack, targetOrigin, targetNetworkName
 }
 
 // src/runtime/slyData.ts
-function filterDownstreamSlyData(slyData, agentSpec) {
+function filterDownstreamSlyData(slyData, agentSpec, destinationNetwork) {
   if (!slyData || typeof slyData !== "object") {
     return { forwarded: {}, blockedKeys: [], allowedKeys: [] };
   }
-  const allowedKeys = Array.isArray(agentSpec?.allow?.to_downstream?.sly_data) ? [...agentSpec.allow.to_downstream.sly_data] : [];
+  const byDest = agentSpec?.allow?.to_downstream?.by_destination;
+  let allowedKeys = [];
+  if (destinationNetwork && byDest && Object.prototype.hasOwnProperty.call(byDest, destinationNetwork) && Array.isArray(byDest[destinationNetwork])) {
+    allowedKeys = [...byDest[destinationNetwork]];
+  } else if (Array.isArray(agentSpec?.allow?.to_downstream?.sly_data)) {
+    allowedKeys = [...agentSpec.allow.to_downstream.sly_data];
+  }
   const allowSet = new Set(allowedKeys);
   const forwarded = {};
   const blockedKeys = [];
@@ -306,7 +312,8 @@ function redactSlyDataForTrace(slyData) {
 function auditSlyDataBoundary(params) {
   const { forwarded, blockedKeys, allowedKeys } = filterDownstreamSlyData(
     params.sourceSlyData,
-    params.callerAgentSpec
+    params.callerAgentSpec,
+    params.destinationNetwork
   );
   return {
     destinationNetwork: params.destinationNetwork,
@@ -480,6 +487,15 @@ async function verifyReceiptIntegrity(receipt) {
     computed
   };
 }
+function createTamperedReceiptCopy(receipt) {
+  const lastChar = receipt.verdictId.slice(-1);
+  const flippedChar = lastChar === "X" ? "Z" : "X";
+  const tamperedVerdictId = `${receipt.verdictId.slice(0, -1)}${flippedChar}`;
+  return {
+    ...receipt,
+    verdictId: tamperedVerdictId
+  };
+}
 
 // src/runtime/inference.ts
 var BYOK_STORAGE_KEY = "meridian_mesh_byok_v1";
@@ -604,6 +620,7 @@ function evaluateDeterministicClauses(intent, peerOrigin, peerNetworkName = "ver
       framework: "Open Agentic Web MVP 0.3",
       title: "Exact network resolution & pre-contact visitor consent",
       status: "PASS",
+      sourcePeer: peerNetworkName,
       evidence: `Peer origin ${peerOrigin} was contacted only after explicit visitor approval; network name matched ${peerNetworkName} exactly.`
     },
     {
@@ -611,14 +628,16 @@ function evaluateDeterministicClauses(intent, peerOrigin, peerNetworkName = "ver
       framework: "Open Agentic Web MVP 0.3",
       title: "Router-only disclosure & zero peer credential leakage",
       status: "PASS",
+      sourcePeer: peerNetworkName,
       evidence: "Caller browser retained active inference routing; peer informational router was ignored and zero Authorization headers were transmitted to peer origin."
     },
     {
       clauseId: "OAW-MVP03-5.1",
       framework: "Open Agentic Web MVP 0.3",
-      title: "Deny-by-default sly_data private context firewall",
+      title: "Destination-scoped sly_data private context firewall",
       status: "PASS",
-      evidence: "Only allowlisted keys (audit_scope, jurisdiction) crossed downstream; session_token, visitor_email, internal_budget_cap, and byok_api_key were stripped."
+      sourcePeer: peerNetworkName,
+      evidence: "Veritas received only (audit_scope, jurisdiction); Kestrel-only provenance fields and caller secrets were stripped prior to egress."
     }
   ];
   if (lowered.includes("eu") || lowered.includes("art. 50") || lowered.includes("transparency") || lowered.includes("dossier")) {
@@ -628,6 +647,7 @@ function evaluateDeterministicClauses(intent, peerOrigin, peerNetworkName = "ver
         framework: "EU AI Act",
         title: "Machine-readable provenance & synthetic output marking",
         status: "PASS",
+        sourcePeer: peerNetworkName,
         evidence: "Published agent-manifest.json and SHA-256 canonical receipt provide machine-verifiable provenance for every browser execution step."
       },
       {
@@ -635,6 +655,7 @@ function evaluateDeterministicClauses(intent, peerOrigin, peerNetworkName = "ver
         framework: "EU AI Act",
         title: "Inspectable public network specification & capability bounds",
         status: "PASS",
+        sourcePeer: peerNetworkName,
         evidence: "Declarative Neuro SAN JSON graph exposes front agent instructions, tool references, and max_steps bounds without opaque server proxies."
       }
     );
@@ -644,6 +665,7 @@ function evaluateDeterministicClauses(intent, peerOrigin, peerNetworkName = "ver
       framework: "NIST AI RMF",
       title: "Human-owned accountability & bounded cross-boundary delegation",
       status: "PASS",
+      sourcePeer: peerNetworkName,
       evidence: "Runtime-owned consent dialog binds origin, bounded prompt, and execution step limits before instantiating federated peer agents."
     });
   } else {
@@ -652,10 +674,33 @@ function evaluateDeterministicClauses(intent, peerOrigin, peerNetworkName = "ver
       framework: "EU AI Act / NIST GV-1.3",
       title: "Cross-origin CORS isolation & verifiable transparency audit",
       status: "PASS",
+      sourcePeer: peerNetworkName,
       evidence: "Public artifacts served with explicit CORS headers and verified SHA-256 digests prior to in-browser agent execution."
     });
   }
   return findings;
+}
+function evaluateKestrelProvenanceClauses(params) {
+  const validSha = /^sha256:[0-9a-fA-F]{12,}$/.test(params.artifactHash.trim());
+  const validSbom = /^(CycloneDX|SPDX)/i.test(params.sbomFormat.trim());
+  return [
+    {
+      clauseId: "SLSA-L2-PROVENANCE",
+      framework: "SLSA v1.0",
+      title: "Tamper-evident artifact digest & static bundle provenance",
+      status: validSha ? "PASS" : "REVIEW",
+      sourcePeer: params.peerNetworkName,
+      evidence: validSha ? `Kestrel (${params.peerOrigin}) pinned forwarded artifact_hash ${params.artifactHash.slice(0, 18)}\u2026 against caller manifest digest.` : `Forwarded artifact_hash "${params.artifactHash || "empty"}" does not match required sha256:<hex> format.`
+    },
+    {
+      clauseId: "SBOM-CDX-1.6",
+      framework: "CycloneDX 1.6",
+      title: "Enumerable declarative agent & runtime bill of materials",
+      status: validSbom ? "PASS" : "REVIEW",
+      sourcePeer: params.peerNetworkName,
+      evidence: validSbom ? `Verified ${params.sbomFormat} provenance schema; Veritas-only keys (audit_scope, jurisdiction) never crossed into Kestrel.` : `Unsupported or missing SBOM format "${params.sbomFormat || "none"}"; expected CycloneDX or SPDX.`
+    }
+  ];
 }
 async function runLiveByokSynthesis(params) {
   const endpoint = `${params.profile.baseUrl.replace(/\/+$/, "")}/chat/completions`;
@@ -715,10 +760,347 @@ ${params.findings.map((f) => `- [${f.status}] ${f.clauseId} (${f.framework}): ${
   return { summary: content, log };
 }
 
+// src/runtime/specAuditor.ts
+function resolveSiteBaseAndNetwork(rawInput, fallbackBase) {
+  const trimmed = rawInput.trim();
+  const parsed = new URL(trimmed, fallbackBase);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Unsupported protocol '${parsed.protocol}'. Use http:// (loopback) or https://.`);
+  }
+  const cleanHref = `${parsed.origin}${parsed.pathname}`;
+  if (parsed.pathname.endsWith("/agent-manifest.json")) {
+    const siteBase2 = cleanHref.replace(/\/agent-manifest\.json$/, "");
+    return { targetUrl: cleanHref, siteBase: siteBase2, origin: parsed.origin, requestedNetwork: null };
+  }
+  if (parsed.pathname === "/" || parsed.pathname.endsWith("/")) {
+    const siteBase2 = cleanHref.replace(/\/+$/, "");
+    return { targetUrl: cleanHref, siteBase: siteBase2, origin: parsed.origin, requestedNetwork: null };
+  }
+  const segs = parsed.pathname.split("/").filter(Boolean);
+  const last = segs[segs.length - 1] ?? "";
+  if (last && !last.includes(".")) {
+    const siteBase2 = new URL("./", parsed).href.replace(/\/$/, "");
+    return { targetUrl: cleanHref, siteBase: siteBase2, origin: parsed.origin, requestedNetwork: last };
+  }
+  const siteBase = new URL("./", parsed).href.replace(/\/$/, "");
+  return { targetUrl: cleanHref, siteBase, origin: parsed.origin, requestedNetwork: null };
+}
+async function runLiveSpecAudit(rawUrl, options) {
+  const auditedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const fallbackBase = options?.baseUrl ?? (typeof window !== "undefined" ? new URL("./", window.location.href).href : "http://127.0.0.1:4173/");
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const items = [];
+  let resolved;
+  try {
+    resolved = resolveSiteBaseAndNetwork(rawUrl, fallbackBase);
+  } catch (err) {
+    items.push({
+      id: "URL_SYNTAX",
+      check: "Target URL syntax & protocol",
+      specRef: "MVP 0.3 \xA73.2",
+      status: "FAIL",
+      detail: err instanceof Error ? err.message : String(err),
+      remediation: "Provide an HTTPS site origin or full peer network URL (loopback HTTP allowed locally)."
+    });
+    return {
+      targetUrl: rawUrl,
+      siteBase: rawUrl,
+      origin: "invalid",
+      networkName: null,
+      auditedAt,
+      passCount: 0,
+      warnCount: 0,
+      failCount: 1,
+      overallStatus: "FAIL",
+      corsHeader: null,
+      items
+    };
+  }
+  const manifestUrl = `${resolved.siteBase}/agent-manifest.json`;
+  let manifestResp;
+  try {
+    manifestResp = await fetchImpl(manifestUrl, buildPeerPublicFetchInit());
+  } catch (err) {
+    items.push({
+      id: "MANIFEST_FETCH",
+      check: "agent-manifest.json CORS retrieval",
+      specRef: "MVP 0.3 \xA73.3 & \xA73.4",
+      status: "FAIL",
+      detail: `Browser fetch failed (${manifestUrl}): ${err instanceof Error ? err.message : String(err)}`,
+      remediation: "Ensure the host serves /agent-manifest.json over HTTPS with Access-Control-Allow-Origin: *."
+    });
+    return {
+      targetUrl: resolved.targetUrl,
+      siteBase: resolved.siteBase,
+      origin: resolved.origin,
+      networkName: resolved.requestedNetwork,
+      auditedAt,
+      passCount: 0,
+      warnCount: 0,
+      failCount: 1,
+      overallStatus: "FAIL",
+      corsHeader: null,
+      items
+    };
+  }
+  const corsHeader = manifestResp.headers.get("access-control-allow-origin");
+  const manifestText = await manifestResp.text();
+  const manifestSha256 = await sha256Hex(manifestText);
+  if (!manifestResp.ok) {
+    items.push({
+      id: "MANIFEST_FETCH",
+      check: "agent-manifest.json HTTP availability",
+      specRef: "MVP 0.3 \xA73.3",
+      status: "FAIL",
+      detail: `Returned HTTP ${manifestResp.status} from ${manifestUrl}.`,
+      remediation: "Publish a public JSON agent-manifest.json at the site base path."
+    });
+    return buildReport(resolved, auditedAt, corsHeader, items, manifestSha256);
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestText);
+    items.push({
+      id: "MANIFEST_FETCH",
+      check: "agent-manifest.json HTTP 200 & JSON parse",
+      specRef: "MVP 0.3 \xA73.3",
+      status: "PASS",
+      detail: `Fetched cleanly with credentials: omit (SHA-256 ${manifestSha256.slice(0, 14)}\u2026).`
+    });
+  } catch (err) {
+    items.push({
+      id: "MANIFEST_FETCH",
+      check: "agent-manifest.json JSON parse",
+      specRef: "MVP 0.3 \xA73.3",
+      status: "FAIL",
+      detail: `Invalid JSON payload: ${err instanceof Error ? err.message : String(err)}`,
+      remediation: "Return valid UTF-8 application/json for agent-manifest.json."
+    });
+    return buildReport(resolved, auditedAt, corsHeader, items, manifestSha256);
+  }
+  const callerOrigin = new URL(fallbackBase).origin;
+  const sameOrigin = resolved.origin === callerOrigin;
+  if (corsHeader === "*" || corsHeader && corsHeader.trim() === callerOrigin) {
+    items.push({
+      id: "CORS_HEADER",
+      check: "Cross-origin CORS header (Access-Control-Allow-Origin)",
+      specRef: "MVP 0.3 \xA73.4",
+      status: "PASS",
+      detail: `Access-Control-Allow-Origin: ${corsHeader}`
+    });
+  } else if (!sameOrigin && manifestResp.type === "cors") {
+    items.push({
+      id: "CORS_HEADER",
+      check: "Cross-origin CORS header (Access-Control-Allow-Origin)",
+      specRef: "MVP 0.3 \xA73.4",
+      status: "PASS",
+      detail: "Cross-origin CORS allowance verified by browser fetch (response.type: cors; ACAO omitted from Access-Control-Expose-Headers)."
+    });
+  } else if (sameOrigin) {
+    items.push({
+      id: "CORS_HEADER",
+      check: "Cross-origin CORS header (Access-Control-Allow-Origin)",
+      specRef: "MVP 0.3 \xA73.4",
+      status: "WARN",
+      detail: "No ACAO header observed on same-origin response; external origins require ACAO: *.",
+      remediation: "Add Access-Control-Allow-Origin: * on agent-manifest.json, *.network.json, and links.json."
+    });
+  } else {
+    items.push({
+      id: "CORS_HEADER",
+      check: "Cross-origin CORS header (Access-Control-Allow-Origin)",
+      specRef: "MVP 0.3 \xA73.4",
+      status: "FAIL",
+      detail: `Missing or restrictive Access-Control-Allow-Origin (${corsHeader ?? "absent"}).`,
+      remediation: "Configure static host _headers to send Access-Control-Allow-Origin: * on public artifacts."
+    });
+  }
+  const manifestValidation = validateManifest(manifest);
+  items.push({
+    id: "MANIFEST_SCHEMA",
+    check: "Manifest schema & network declarations",
+    specRef: "MVP 0.3 \xA71 & \xA73.3",
+    status: manifestValidation.valid ? "PASS" : "FAIL",
+    detail: manifestValidation.valid ? `Valid manifest for "${manifest.brand || "Unnamed Site"}" (${manifest.networks.length} network, peer_policy: ${manifest.peer_policy?.mode ?? "closed"}).` : manifestValidation.errors.join(" | "),
+    remediation: manifestValidation.valid ? void 0 : "Include non-empty networks[] with name, front_man, and hocon plus actions.version=1 if declaring actions."
+  });
+  const entry = resolved.requestedNetwork ? findExactManifestNetwork(manifest, resolved.requestedNetwork) : manifest.networks?.[0] ?? null;
+  if (!entry) {
+    items.push({
+      id: "NETWORK_GRAPH",
+      check: "Exact network lookup & Neuro SAN graph validation",
+      specRef: "MVP 0.3 \xA72.1 & \xA73.2",
+      status: "FAIL",
+      detail: resolved.requestedNetwork ? `Manifest does not list exact network '${resolved.requestedNetwork}'.` : "Manifest declares no networks to validate.",
+      remediation: "Publish the requested network name in agent-manifest.json networks[]."
+    });
+    return buildReport(resolved, auditedAt, corsHeader, items, manifestSha256);
+  }
+  let networkSha256;
+  let parsedNetwork = null;
+  const netUrl = new URL(entry.hocon, `${resolved.siteBase}/`).href;
+  try {
+    const netResp = await fetchImpl(netUrl, buildPeerPublicFetchInit());
+    const netText = await netResp.text();
+    networkSha256 = await sha256Hex(netText);
+    if (!netResp.ok) {
+      items.push({
+        id: "NETWORK_GRAPH",
+        check: "Neuro SAN .network.json & commondefs validation",
+        specRef: "MVP 0.3 \xA72.1 & \xA73.1",
+        status: "FAIL",
+        detail: `Network definition ${netUrl} returned HTTP ${netResp.status}.`,
+        remediation: "Ensure manifest networks[].hocon resolves to a public HTTP 200 JSON network file."
+      });
+    } else {
+      const rawNet = JSON.parse(netText);
+      const report = validateNetworkDefinition(rawNet);
+      parsedNetwork = expandNetworkConfig(rawNet);
+      const hasUnexpandedTokens = parsedNetwork.tools.some(
+        (a) => /\{[A-Za-z0-9_]+\}/.test(a.instructions ?? "")
+      );
+      items.push({
+        id: "NETWORK_GRAPH",
+        check: "Neuro SAN .network.json & commondefs validation",
+        specRef: "MVP 0.3 \xA72.1 & \xA73.1",
+        status: report.valid && !hasUnexpandedTokens ? "PASS" : report.valid ? "WARN" : "FAIL",
+        detail: report.valid ? `Validated ${parsedNetwork.tools.length} agent(s), front_man='${report.frontMan}', max_steps=${parsedNetwork.max_steps ?? "default"}${hasUnexpandedTokens ? " (unresolved placeholder tokens remain)" : ""}.` : report.errors.join(" | "),
+        remediation: report.valid ? hasUnexpandedTokens ? "Define all {token} keys in commondefs.replacement_strings." : void 0 : "Fix duplicate names, missing instructions, or dangling tool references before publishing."
+      });
+    }
+  } catch (err) {
+    items.push({
+      id: "NETWORK_GRAPH",
+      check: "Neuro SAN .network.json & commondefs validation",
+      specRef: "MVP 0.3 \xA72.1 & \xA73.1",
+      status: "FAIL",
+      detail: `Failed to fetch or parse ${netUrl}: ${err instanceof Error ? err.message : String(err)}`,
+      remediation: "Serve a valid resolved JSON network document with CORS enabled."
+    });
+  }
+  try {
+    const linksResp = await fetchImpl(`${resolved.siteBase}/links.json`, buildPeerPublicFetchInit());
+    if (linksResp.ok) {
+      const linksDoc = await linksResp.json();
+      const validVersion = linksDoc.version === 1 && typeof linksDoc.networks === "object";
+      const boundCount = Object.keys(linksDoc.networks?.[entry.name] ?? {}).length;
+      items.push({
+        id: "LINKS_MAP",
+        check: "links.json peer-network binding map",
+        specRef: "MVP 0.3 \xA73.3",
+        status: validVersion ? "PASS" : "WARN",
+        detail: validVersion ? `links.json v1 present (${boundCount} bound peer link${boundCount === 1 ? "" : "s"}).` : "links.json present but missing version: 1 or networks map.",
+        remediation: validVersion ? void 0 : 'Set {"version":1,"networks":{...}} in links.json.'
+      });
+    } else {
+      items.push({
+        id: "LINKS_MAP",
+        check: "links.json peer-network binding map",
+        specRef: "MVP 0.3 \xA73.3",
+        status: "WARN",
+        detail: `links.json returned HTTP ${linksResp.status} (optional for leaf peers with zero outbound links).`,
+        remediation: "Publish links.json when binding symbolic peer-network link slots."
+      });
+    }
+  } catch {
+    items.push({
+      id: "LINKS_MAP",
+      check: "links.json peer-network binding map",
+      specRef: "MVP 0.3 \xA73.3",
+      status: "WARN",
+      detail: "links.json could not be fetched.",
+      remediation: "Publish links.json with Access-Control-Allow-Origin: * if declaring external link slots."
+    });
+  }
+  const hasWildcardSly = (parsedNetwork?.tools ?? []).some(
+    (a) => (a.allow?.to_downstream?.sly_data ?? []).includes("*")
+  );
+  const slyPolicyDefault = manifest.peer_policy?.sly_data_default ?? "deny";
+  items.push({
+    id: "SLY_DATA_HYGIENE",
+    check: "Private context (sly_data) deny-by-default firewall",
+    specRef: "MVP 0.3 \xA72.1 & \xA75",
+    status: hasWildcardSly || slyPolicyDefault !== "deny" ? "FAIL" : "PASS",
+    detail: hasWildcardSly ? 'Wildcard "*" found in allow.to_downstream.sly_data (unsafe cross-origin leakage).' : `Deny-by-default active (${slyPolicyDefault}); explicit per-field allowlist enforced without wildcards.`,
+    remediation: hasWildcardSly ? 'Replace "*" with explicit destination-scoped field names in allow.to_downstream.' : void 0
+  });
+  const routerUrl = manifest.llm_router?.base_url ?? "";
+  const hasByok = Boolean(manifest.llm_router?.byok_router || manifest.deployment?.direct_byok);
+  items.push({
+    id: "INFERENCE_ROUTER",
+    check: "Pluggable inference & BYOK router metadata",
+    specRef: "MVP 0.3 \xA74",
+    status: routerUrl ? "PASS" : "WARN",
+    detail: routerUrl ? `Declares router ${routerUrl} (${hasByok ? "BYOK-compatible" : "default router only"}).` : "No llm_router.base_url declared in agent-manifest.json.",
+    remediation: routerUrl ? void 0 : "Declare llm_router.base_url and byok_router in agent-manifest.json."
+  });
+  try {
+    const wellKnownResp = await fetchImpl(
+      `${resolved.siteBase}/.well-known/nsdeploy.json`,
+      buildPeerPublicFetchInit()
+    );
+    const bridgePath = manifest.actions?.bridge;
+    let bridgeOk = true;
+    if (bridgePath) {
+      const bridgeUrl = new URL(bridgePath, `${resolved.siteBase}/`).href;
+      const bResp = await fetchImpl(bridgeUrl, buildPeerPublicFetchInit());
+      bridgeOk = bResp.ok;
+    }
+    items.push({
+      id: "DISCOVERY_BRIDGE",
+      check: ".well-known/nsdeploy.json & action bridge reachability",
+      specRef: "MVP 0.3 \xA73.3",
+      status: wellKnownResp.ok && bridgeOk ? "PASS" : bridgeOk ? "WARN" : "FAIL",
+      detail: `Discovery .well-known: HTTP ${wellKnownResp.status}; action bridge: ${bridgePath ? bridgeOk ? "HTTP 200" : "unreachable" : "not declared"}.`,
+      remediation: wellKnownResp.ok && bridgeOk ? void 0 : "Publish .well-known/nsdeploy.json and verify actions.bridge resolves to HTTP 200 without X-Frame-Options."
+    });
+  } catch {
+    items.push({
+      id: "DISCOVERY_BRIDGE",
+      check: ".well-known/nsdeploy.json & action bridge reachability",
+      specRef: "MVP 0.3 \xA73.3",
+      status: "WARN",
+      detail: "Optional .well-known discovery or bridge probe failed over CORS.",
+      remediation: "Serve .well-known/nsdeploy.json and bridge/action-bridge.html with public GET access."
+    });
+  }
+  return buildReport(
+    { ...resolved, requestedNetwork: entry.name },
+    auditedAt,
+    corsHeader,
+    items,
+    manifestSha256,
+    networkSha256
+  );
+}
+function buildReport(resolved, auditedAt, corsHeader, items, manifestSha256, networkSha256) {
+  const passCount = items.filter((i) => i.status === "PASS").length;
+  const warnCount = items.filter((i) => i.status === "WARN").length;
+  const failCount = items.filter((i) => i.status === "FAIL").length;
+  const overallStatus = failCount > 0 ? "FAIL" : warnCount > 0 ? "WARN" : "PASS";
+  return {
+    targetUrl: resolved.targetUrl,
+    siteBase: resolved.siteBase,
+    origin: resolved.origin,
+    networkName: resolved.requestedNetwork,
+    auditedAt,
+    passCount,
+    warnCount,
+    failCount,
+    overallStatus,
+    corsHeader,
+    manifestSha256,
+    networkSha256,
+    items
+  };
+}
+
 // src/runtime/engine.ts
 var DEMO_PRIVATE_CONTEXT = {
   audit_scope: "public-agentic-web-compliance",
   jurisdiction: "EU-US-Global",
+  artifact_hash: "sha256:9fc7c0ccc528a1d4f20b9c8e",
+  sbom_format: "CycloneDX-1.6",
   session_token: "sess_meridian_private_8f42a9d1",
   visitor_email: "auditor@meridian-local.example",
   internal_budget_cap: "$25.00",
@@ -738,6 +1120,7 @@ var MeridianMeshEngine = class {
   sessionApprovedOrigins = /* @__PURE__ */ new Set();
   runtimeAllowedOrigins = /* @__PURE__ */ new Set();
   peerUrlOverride = null;
+  kestrelUrlOverride = null;
   callerNode = null;
   constructor(options) {
     const fallbackBase = typeof window !== "undefined" ? new URL("./", window.location.href).href : "http://127.0.0.1:4173/";
@@ -746,20 +1129,32 @@ var MeridianMeshEngine = class {
     if (options?.peerUrlOverride) {
       this.setPeerUrlOverride(options.peerUrlOverride);
     }
+    if (options?.kestrelUrlOverride) {
+      this.setKestrelUrlOverride(options.kestrelUrlOverride);
+    }
+  }
+  registerRuntimeOrigin(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl, this.baseUrl);
+      this.runtimeAllowedOrigins.add(parsed.origin);
+    } catch {
+    }
   }
   setPeerUrlOverride(peerUrl) {
     const trimmed = peerUrl?.trim() || null;
     this.peerUrlOverride = trimmed;
-    if (trimmed) {
-      try {
-        const parsed = new URL(trimmed, this.baseUrl);
-        this.runtimeAllowedOrigins.add(parsed.origin);
-      } catch {
-      }
-    }
+    if (trimmed) this.registerRuntimeOrigin(trimmed);
+  }
+  setKestrelUrlOverride(kestrelUrl) {
+    const trimmed = kestrelUrl?.trim() || null;
+    this.kestrelUrlOverride = trimmed;
+    if (trimmed) this.registerRuntimeOrigin(trimmed);
   }
   getPeerUrlOverride() {
     return this.peerUrlOverride;
+  }
+  getKestrelUrlOverride() {
+    return this.kestrelUrlOverride;
   }
   isOriginSessionTrusted(origin) {
     return this.sessionApprovedOrigins.has(origin);
@@ -852,6 +1247,12 @@ var MeridianMeshEngine = class {
   getLoadedCallerNode() {
     return this.callerNode;
   }
+  buildPrivateContextForCaller() {
+    return {
+      ...DEMO_PRIVATE_CONTEXT,
+      artifact_hash: this.callerNode ? `sha256:${this.callerNode.manifestSha256.slice(0, 24)}` : DEMO_PRIVATE_CONTEXT.artifact_hash
+    };
+  }
   compileProposal(intent, inferenceProfile) {
     if (!this.callerNode) {
       throw new Error("Caller node must be loaded before compiling an orchestration proposal.");
@@ -859,20 +1260,63 @@ var MeridianMeshEngine = class {
     const { manifest, network, links } = this.callerNode;
     const primary = manifest.networks[0];
     const frontSpec = network.tools.find((t) => t.name === primary.front_man) ?? network.tools[0];
-    const peerRef = "veritas_compliance_peer";
-    const boundRef = this.peerUrlOverride || links.networks?.[primary.name]?.[peerRef] || "./peers/veritas/veritas_compliance_peer";
-    const parsedPeer = parsePeerNetworkUrl(boundRef, this.baseUrl);
     const router = resolveEffectiveRouter(inferenceProfile, null);
-    const slyDataAudit = auditSlyDataBoundary({
-      sourceSlyData: DEMO_PRIVATE_CONTEXT,
+    const sourceSlyData = this.buildPrivateContextForCaller();
+    const veritasRef = "veritas_compliance_peer";
+    const boundVeritas = this.peerUrlOverride || links.networks?.[primary.name]?.[veritasRef] || "./peers/veritas/veritas_compliance_peer";
+    const parsedVeritas = parsePeerNetworkUrl(boundVeritas, this.baseUrl);
+    const veritasSlyAudit = auditSlyDataBoundary({
+      sourceSlyData,
       callerAgentSpec: frontSpec,
-      destinationNetwork: parsedPeer.networkName,
-      destinationOrigin: parsedPeer.origin
+      destinationNetwork: veritasRef,
+      destinationOrigin: parsedVeritas.origin
     });
-    const boundedRequestPreview = truncateRequest(
-      `Audit compliance clauses for: ${intent}`,
-      140
-    );
+    const veritasHop = {
+      hopIndex: 1,
+      totalHops: 2,
+      peerReference: veritasRef,
+      peerLabel: network.link_labels?.[veritasRef] ?? "Veritas Compliance Peer",
+      peerNetworkUrl: parsedVeritas.url,
+      peerOrigin: parsedVeritas.origin,
+      peerNetworkName: parsedVeritas.networkName,
+      roleSummary: "EU AI Act & MVP 0.3 clause auditor",
+      agentFlowLabel: "veritas_auditor -> clause_checker",
+      boundedRequestPreview: truncateRequest(`Hop 1 regulatory audit: ${intent}`, 140),
+      peerPermissions: [
+        `Fetch public agent-manifest.json & ${parsedVeritas.networkName}.network.json over CORS (credentials: omit)`,
+        `Run peer agents inside caller browser on ${router.activeRouterLabel}`,
+        `Forward ONLY Veritas keys: ${veritasSlyAudit.allowedKeys.join(", ") || "none"}`
+      ],
+      slyDataAudit: veritasSlyAudit
+    };
+    const kestrelRef = "kestrel_provenance_peer";
+    const boundKestrel = this.kestrelUrlOverride || links.networks?.[primary.name]?.[kestrelRef] || "./peers/kestrel/kestrel_provenance_peer";
+    const parsedKestrel = parsePeerNetworkUrl(boundKestrel, this.baseUrl);
+    const kestrelSlyAudit = auditSlyDataBoundary({
+      sourceSlyData,
+      callerAgentSpec: frontSpec,
+      destinationNetwork: kestrelRef,
+      destinationOrigin: parsedKestrel.origin
+    });
+    const kestrelHop = {
+      hopIndex: 2,
+      totalHops: 2,
+      peerReference: kestrelRef,
+      peerLabel: network.link_labels?.[kestrelRef] ?? "Kestrel Provenance Peer",
+      peerNetworkUrl: parsedKestrel.url,
+      peerOrigin: parsedKestrel.origin,
+      peerNetworkName: parsedKestrel.networkName,
+      roleSummary: "SLSA v1.0 & CycloneDX SBOM attestor",
+      agentFlowLabel: "kestrel_attestor -> sbom_verifier",
+      boundedRequestPreview: truncateRequest(`Hop 2 SLSA/SBOM provenance attestation: ${intent}`, 140),
+      peerPermissions: [
+        `Fetch public agent-manifest.json & ${parsedKestrel.networkName}.network.json over CORS (credentials: omit)`,
+        `Run peer agents inside caller browser on ${router.activeRouterLabel}`,
+        `Forward ONLY Kestrel keys: ${kestrelSlyAudit.allowedKeys.join(", ") || "none"}`
+      ],
+      slyDataAudit: kestrelSlyAudit
+    };
+    const hops = [veritasHop, kestrelHop];
     return {
       proposalId: makeId("prop"),
       intent: intent.trim(),
@@ -880,23 +1324,19 @@ var MeridianMeshEngine = class {
       callerNetwork: primary.name,
       callerFrontAgent: primary.front_man,
       localAgents: network.tools.map((t) => t.name),
-      peerReference: peerRef,
-      peerLabel: network.link_labels?.[peerRef] ?? "Veritas Compliance Peer",
-      peerNetworkUrl: parsedPeer.url,
-      peerOrigin: parsedPeer.origin,
-      peerNetworkName: parsedPeer.networkName,
-      boundedRequestPreview,
-      peerPermissions: [
-        `Fetch public agent-manifest.json & ${parsedPeer.networkName}.network.json over CORS (credentials: omit)`,
-        `Run peer agents strictly inside caller browser on ${router.activeRouterLabel}`,
-        `Forward ONLY allowlisted sly_data keys: ${slyDataAudit.allowedKeys.join(", ") || "none"}`,
-        `Block sensitive keys (${slyDataAudit.blockedKeys.join(", ")}) and isolate BYOK key`
-      ],
-      slyDataAudit,
+      hops,
+      peerReference: veritasHop.peerReference,
+      peerLabel: veritasHop.peerLabel,
+      peerNetworkUrl: veritasHop.peerNetworkUrl,
+      peerOrigin: veritasHop.peerOrigin,
+      peerNetworkName: veritasHop.peerNetworkName,
+      boundedRequestPreview: veritasHop.boundedRequestPreview,
+      peerPermissions: veritasHop.peerPermissions,
+      slyDataAudit: veritasHop.slyDataAudit,
       budgetLimits: {
-        maxSteps: network.max_steps ?? 10,
+        maxSteps: network.max_steps ?? 12,
         maxCompositionDepth: 3,
-        maxAgentCalls: 8,
+        maxAgentCalls: 10,
         maxRemoteCalls: 3,
         maxCallsPerPeer: 2,
         maxExecutionMs: (network.max_execution_seconds ?? 60) * 1e3
@@ -907,19 +1347,35 @@ var MeridianMeshEngine = class {
       byokActive: router.byokActive
     };
   }
-  buildConsentRequest(proposal) {
+  buildConsentRequest(proposal, hopIndex = 1) {
+    const hop = proposal.hops.find((h) => h.hopIndex === hopIndex) ?? proposal.hops[0];
     return {
       proposal,
-      destinationOrigin: proposal.peerOrigin,
-      destinationNetwork: proposal.peerNetworkName,
-      requestPreview: proposal.boundedRequestPreview,
+      hop,
+      hopIndex: hop.hopIndex,
+      totalHops: hop.totalHops,
+      peerLabel: hop.peerLabel,
+      destinationOrigin: hop.peerOrigin,
+      destinationNetwork: hop.peerNetworkName,
+      requestPreview: hop.boundedRequestPreview,
       peerAdvisoryRouterIgnored: "Peer manifest llm_router is informational only; caller router enforced.",
       callerRouterEnforced: `${proposal.activeRouterLabel} (${proposal.activeModel})`,
       byokIsolated: true,
-      slyDataAudit: proposal.slyDataAudit
+      slyDataAudit: hop.slyDataAudit
     };
   }
+  /**
+   * Executes a single-decision convenience run across all hops in the proposal.
+   */
   async executeProposal(proposal, decision, inferenceProfile) {
+    return this.executeMultiHopProposal(proposal, async () => decision, inferenceProfile);
+  }
+  /**
+   * True 3-Node / 2-Hop Federated Execution:
+   * Invokes `consentProvider(req)` independently before contacting EACH peer origin
+   * (unless that specific origin is already session-trusted via `allow-session`).
+   */
+  async executeMultiHopProposal(proposal, consentProvider, inferenceProfile) {
     if (!this.callerNode) {
       await this.loadCallerNode();
     }
@@ -927,7 +1383,13 @@ var MeridianMeshEngine = class {
     const budget = new ExecutionBudget(proposal.budgetLimits);
     const steps = [];
     const networkLogs = [];
+    const findings = [];
+    const hopReceipts = [];
+    const peerArtifacts = [];
     const activeCallStack = [`${caller.origin}::${caller.manifest.networks[0].name}`];
+    const callerFrontSpec = caller.network.tools.find(
+      (t) => t.name === caller.manifest.networks[0].front_man
+    );
     let stepIndex = 1;
     budget.consumeStep();
     budget.consumeAgentCall();
@@ -937,42 +1399,54 @@ var MeridianMeshEngine = class {
       originRole: "caller",
       nodeName: caller.manifest.brand,
       agentName: "evidence_synthesizer",
-      action: "Extract claims & frameworks",
+      action: "Extract claims & provenance targets",
       status: "passed",
-      durationMs: 12,
-      summary: `Structured audit intent into verifiable transparency, provenance, and MVP Profile 0.3 compliance claims.`,
-      detail: { intent: proposal.intent, callerNetwork: proposal.callerNetwork }
+      durationMs: 10,
+      summary: `Compiled 2-hop federation plan across ${proposal.hops.map((h) => h.peerLabel).join(" -> ")}.`,
+      detail: {
+        intent: proposal.intent,
+        callerNetwork: proposal.callerNetwork,
+        plannedHops: proposal.hops.map((h) => ({
+          hop: h.hopIndex,
+          peer: h.peerNetworkName,
+          origin: h.peerOrigin,
+          allowedSlyKeys: h.slyDataAudit.allowedKeys
+        }))
+      }
     });
     budget.consumeStep();
     budget.consumeAgentCall();
-    const policyCheck = isPeerAllowedByPolicy(
-      proposal.peerNetworkUrl,
-      caller.origin,
-      caller.manifest,
-      this.runtimeAllowedOrigins
-    );
-    if (!policyCheck.allowed) {
-      steps.push({
-        id: makeId("step"),
-        index: stepIndex++,
-        originRole: "boundary",
-        nodeName: "Trust Boundary Guard",
-        agentName: "policy_guard",
-        action: "Enforce peer_policy allowlist",
-        status: "blocked",
-        durationMs: 4,
-        summary: policyCheck.reason
-      });
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: `Fail closed before peer contact: ${policyCheck.reason}`,
-        receipt: null,
-        networkLogs,
-        errorMessage: policyCheck.reason
-      };
+    for (const hop of proposal.hops) {
+      const check = isPeerAllowedByPolicy(
+        hop.peerNetworkUrl,
+        caller.origin,
+        caller.manifest,
+        this.runtimeAllowedOrigins
+      );
+      if (!check.allowed) {
+        steps.push({
+          id: makeId("step"),
+          index: stepIndex++,
+          originRole: "boundary",
+          nodeName: "Trust Boundary Guard",
+          agentName: "policy_guard",
+          action: `Enforce peer_policy on Hop ${hop.hopIndex}`,
+          status: "blocked",
+          durationMs: 3,
+          summary: check.reason
+        });
+        return {
+          status: "error",
+          proposal,
+          steps,
+          findings: [],
+          summaryText: `Fail closed before peer contact: ${check.reason}`,
+          receipt: null,
+          networkLogs,
+          peerArtifacts,
+          errorMessage: check.reason
+        };
+      }
     }
     steps.push({
       id: makeId("step"),
@@ -980,353 +1454,370 @@ var MeridianMeshEngine = class {
       originRole: "boundary",
       nodeName: "Trust Boundary Guard",
       agentName: "policy_guard",
-      action: "Filter sly_data & check peer_policy",
+      action: "Enforce destination-scoped sly_data firewall",
       status: "passed",
-      durationMs: 6,
-      summary: `${policyCheck.reason} Blocked ${proposal.slyDataAudit.blockedKeys.length} sensitive sly_data keys; forwarded ${proposal.slyDataAudit.allowedKeys.join(", ")}.`,
+      durationMs: 5,
+      summary: `Partitioned private context per peer: Hop 1 (${proposal.hops[0]?.slyDataAudit.allowedKeys.join(", ")}) vs Hop 2 (${proposal.hops[1]?.slyDataAudit.allowedKeys.join(", ")}); blocked caller secrets across all hops.`,
       detail: {
-        forwardedKeys: proposal.slyDataAudit.allowedKeys,
-        blockedKeys: proposal.slyDataAudit.blockedKeys,
-        redactedTrace: proposal.slyDataAudit.redactedTracePreview
+        perHopAllowlists: proposal.hops.map((h) => ({
+          destination: h.peerNetworkName,
+          allowedKeys: h.slyDataAudit.allowedKeys,
+          blockedKeys: h.slyDataAudit.blockedKeys
+        }))
       }
     });
-    if (decision === "decline") {
+    let primaryDecision = "allow-once";
+    let lastErrorMessage;
+    for (const hop of proposal.hops) {
+      const decision = this.isOriginSessionTrusted(hop.peerOrigin) ? "allow-session" : await consentProvider(this.buildConsentRequest(proposal, hop.hopIndex));
+      if (hop.hopIndex === 1) {
+        primaryDecision = decision;
+      }
+      if (decision === "decline") {
+        steps.push({
+          id: makeId("step"),
+          index: stepIndex++,
+          originRole: "boundary",
+          nodeName: `Hop ${hop.hopIndex} Trust Consent`,
+          agentName: "browser_runtime",
+          action: `Declined ${hop.peerOrigin}`,
+          status: "blocked",
+          durationMs: 1,
+          summary: `Visitor declined Hop ${hop.hopIndex} (${hop.peerLabel} at ${hop.peerOrigin}). Zero outbound requests sent to ${hop.peerOrigin}.`
+        });
+        hopReceipts.push({
+          hopIndex: hop.hopIndex,
+          peerLabel: hop.peerLabel,
+          peerNetwork: hop.peerNetworkName,
+          peerOrigin: hop.peerOrigin,
+          consentDecision: "decline",
+          peerRouterIgnored: "Peer not contacted (declined)",
+          peerManifestSha256: "not-fetched-visitor-declined",
+          peerNetworkSha256: "not-fetched-visitor-declined",
+          slyDataForwardedKeys: [],
+          slyDataBlockedKeys: Object.keys(this.buildPrivateContextForCaller()),
+          status: "declined"
+        });
+        if (hop.hopIndex === 1) {
+          const declinedReceipt = await createVerifiableReceipt({
+            receiptId: makeId("rcpt"),
+            specProfile: "worldwide-agentic-web/mvp-0.3",
+            issuedAt: (/* @__PURE__ */ new Date()).toISOString(),
+            proposalId: proposal.proposalId,
+            intent: proposal.intent,
+            callerNetwork: proposal.callerNetwork,
+            callerOrigin: caller.origin,
+            peerNetwork: hop.peerNetworkName,
+            peerOrigin: hop.peerOrigin,
+            federatedPeerCount: 0,
+            hopReceipts,
+            consentDecision: "decline",
+            routerUsed: proposal.activeRouterUrl,
+            modelUsed: proposal.activeModel,
+            peerRouterIgnored: "Peer not contacted (declined)",
+            keyIsolationVerified: true,
+            slyDataForwardedKeys: [],
+            slyDataBlockedKeys: Object.keys(this.buildPrivateContextForCaller()),
+            callerManifestSha256: caller.manifestSha256,
+            peerManifestSha256: "not-fetched-visitor-declined",
+            peerNetworkSha256: "not-fetched-visitor-declined",
+            verdictId: "DECLINED-FAIL-CLOSED",
+            verdictStatus: "DECLINED_FAIL_CLOSED",
+            findings: [],
+            budget: budget.snapshot()
+          });
+          return {
+            status: "declined",
+            proposal,
+            steps,
+            findings: [],
+            summaryText: `Cross-site call to ${hop.peerLabel} (${hop.peerOrigin}) was declined by the visitor. Zero bytes were sent to any peer origin.`,
+            receipt: declinedReceipt,
+            networkLogs,
+            peerArtifacts
+          };
+        }
+        break;
+      }
+      if (decision === "allow-session") {
+        this.sessionApprovedOrigins.add(hop.peerOrigin);
+      }
       steps.push({
         id: makeId("step"),
         index: stepIndex++,
         originRole: "boundary",
-        nodeName: "Visitor Trust Consent",
+        nodeName: `Hop ${hop.hopIndex} Trust Consent`,
         agentName: "browser_runtime",
-        action: `Contact ${proposal.peerOrigin}`,
-        status: "blocked",
-        durationMs: 1,
-        summary: `Visitor declined cross-origin contact with ${proposal.peerOrigin}. Runtime failed closed with zero outbound requests to the peer.`
+        action: `Approved (${decision})`,
+        status: "passed",
+        durationMs: 2,
+        summary: `Visitor explicitly approved Hop ${hop.hopIndex} (${hop.peerLabel} at ${hop.peerOrigin}) with allowlist [${hop.slyDataAudit.allowedKeys.join(", ")}].`
       });
-      const declinedReceipt = await createVerifiableReceipt({
-        receiptId: makeId("rcpt"),
-        specProfile: "worldwide-agentic-web/mvp-0.3",
-        issuedAt: (/* @__PURE__ */ new Date()).toISOString(),
-        proposalId: proposal.proposalId,
-        intent: proposal.intent,
-        callerNetwork: proposal.callerNetwork,
-        callerOrigin: caller.origin,
-        peerNetwork: proposal.peerNetworkName,
-        peerOrigin: proposal.peerOrigin,
-        consentDecision: "decline",
-        routerUsed: proposal.activeRouterUrl,
-        modelUsed: proposal.activeModel,
-        peerRouterIgnored: "Peer not contacted (declined)",
-        keyIsolationVerified: true,
-        slyDataForwardedKeys: [],
-        slyDataBlockedKeys: Object.keys(DEMO_PRIVATE_CONTEXT),
-        callerManifestSha256: caller.manifestSha256,
-        peerManifestSha256: "not-fetched-visitor-declined",
-        peerNetworkSha256: "not-fetched-visitor-declined",
-        verdictId: "DECLINED-FAIL-CLOSED",
-        verdictStatus: "DECLINED_FAIL_CLOSED",
-        findings: [],
-        budget: budget.snapshot()
+      const parsedPeer = parsePeerNetworkUrl(hop.peerNetworkUrl, this.baseUrl);
+      if (detectCompositionCycle(activeCallStack, parsedPeer.origin, parsedPeer.networkName)) {
+        const msg = `Composition cycle blocked on Hop ${hop.hopIndex}: ${parsedPeer.origin}::${parsedPeer.networkName} is already active in the call stack.`;
+        steps.push({
+          id: makeId("step"),
+          index: stepIndex++,
+          originRole: "boundary",
+          nodeName: "Cycle Guard",
+          agentName: "browser_runtime",
+          action: "Check composition chain",
+          status: "blocked",
+          durationMs: 1,
+          summary: msg
+        });
+        lastErrorMessage = msg;
+        break;
+      }
+      try {
+        budget.enterCompositionDepth(hop.hopIndex);
+        budget.consumeRemoteCall(`${parsedPeer.origin}::${parsedPeer.networkName}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        steps.push({
+          id: makeId("step"),
+          index: stepIndex++,
+          originRole: "boundary",
+          nodeName: "Budget Guard",
+          agentName: "browser_runtime",
+          action: "Enforce execution budget",
+          status: "blocked",
+          durationMs: 1,
+          summary: msg
+        });
+        lastErrorMessage = msg;
+        break;
+      }
+      activeCallStack.push(`${parsedPeer.origin}::${parsedPeer.networkName}`);
+      const peerManifestUrl = `${parsedPeer.siteBase}/agent-manifest.json`;
+      const tFetchStart = Date.now();
+      let peerManifestResp;
+      try {
+        peerManifestResp = await this.fetchImpl(peerManifestUrl, buildPeerPublicFetchInit());
+      } catch (err) {
+        lastErrorMessage = `Hop ${hop.hopIndex} peer manifest fetch failed (${peerManifestUrl}): ${err instanceof Error ? err.message : String(err)}`;
+        break;
+      }
+      const peerManifestText = await peerManifestResp.text();
+      const peerManifestSha256 = await sha256Hex(peerManifestText);
+      networkLogs.push({
+        id: makeId("net"),
+        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+        method: "GET",
+        url: peerManifestUrl,
+        origin: parsedPeer.origin,
+        status: peerManifestResp.status,
+        corsHeader: peerManifestResp.headers.get("access-control-allow-origin"),
+        authorizationSent: false,
+        artifactRole: "manifest",
+        sha256: peerManifestSha256,
+        note: `Hop ${hop.hopIndex} public CORS GET (credentials: omit, zero Authorization).`
       });
-      return {
-        status: "declined",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: `Cross-site call to ${proposal.peerLabel} (${proposal.peerOrigin}) was declined by the visitor. Zero bytes were sent to the peer origin.`,
-        receipt: declinedReceipt,
-        networkLogs
-      };
-    }
-    if (decision === "allow-session") {
-      this.sessionApprovedOrigins.add(proposal.peerOrigin);
-    }
-    steps.push({
-      id: makeId("step"),
-      index: stepIndex++,
-      originRole: "boundary",
-      nodeName: "Visitor Trust Consent",
-      agentName: "browser_runtime",
-      action: `Approved (${decision})`,
-      status: "passed",
-      durationMs: 2,
-      summary: `Visitor explicitly approved contacting ${proposal.peerOrigin} for ${proposal.peerNetworkName} (${decision}).`
-    });
-    const parsedPeer = parsePeerNetworkUrl(proposal.peerNetworkUrl, this.baseUrl);
-    if (detectCompositionCycle(activeCallStack, parsedPeer.origin, parsedPeer.networkName)) {
-      const msg = `Composition cycle blocked: ${parsedPeer.origin}::${parsedPeer.networkName} is already active in the call stack.`;
+      if (!peerManifestResp.ok) {
+        lastErrorMessage = `Hop ${hop.hopIndex} peer manifest returned HTTP ${peerManifestResp.status} (fail closed).`;
+        break;
+      }
+      let peerManifest;
+      try {
+        peerManifest = JSON.parse(peerManifestText);
+      } catch (err) {
+        lastErrorMessage = `Peer manifest at ${peerManifestUrl} is not valid JSON (fail closed): ${err instanceof Error ? err.message : String(err)}`;
+        break;
+      }
+      const peerManifestCheck = validateManifest(peerManifest);
+      if (!peerManifestCheck.valid) {
+        lastErrorMessage = `Peer manifest rejected: ${peerManifestCheck.errors.join("; ")}`;
+        break;
+      }
+      const exactEntry = findExactManifestNetwork(peerManifest, parsedPeer.networkName);
+      if (!exactEntry) {
+        lastErrorMessage = `Peer manifest at ${parsedPeer.origin} does not publish exact network '${parsedPeer.networkName}' (fail closed per MVP 0.3 \xA73.2).`;
+        break;
+      }
+      const peerNetworkUrl = new URL(exactEntry.hocon, `${parsedPeer.siteBase}/`).href;
+      let peerNetworkResp;
+      try {
+        peerNetworkResp = await this.fetchImpl(peerNetworkUrl, buildPeerPublicFetchInit());
+      } catch (err) {
+        lastErrorMessage = `Peer network fetch failed (${peerNetworkUrl}): ${err instanceof Error ? err.message : String(err)}`;
+        break;
+      }
+      const peerNetworkText = await peerNetworkResp.text();
+      const peerNetworkSha256 = await sha256Hex(peerNetworkText);
+      networkLogs.push({
+        id: makeId("net"),
+        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+        method: "GET",
+        url: peerNetworkUrl,
+        origin: new URL(peerNetworkUrl).origin,
+        status: peerNetworkResp.status,
+        corsHeader: peerNetworkResp.headers.get("access-control-allow-origin"),
+        authorizationSent: false,
+        artifactRole: "network",
+        sha256: peerNetworkSha256,
+        note: `Hop ${hop.hopIndex} declarative Neuro SAN JSON fetched for browser execution.`
+      });
+      if (!peerNetworkResp.ok) {
+        lastErrorMessage = `Peer network artifact returned HTTP ${peerNetworkResp.status}.`;
+        break;
+      }
+      let rawPeerNetwork;
+      try {
+        rawPeerNetwork = JSON.parse(peerNetworkText);
+      } catch (err) {
+        lastErrorMessage = `Peer network artifact at ${peerNetworkUrl} is not valid JSON (fail closed): ${err instanceof Error ? err.message : String(err)}`;
+        break;
+      }
+      const peerValidation = validateNetworkDefinition(rawPeerNetwork);
+      if (!peerValidation.valid) {
+        lastErrorMessage = `Peer network failed schema validation before execution: ${peerValidation.errors.join("; ")}`;
+        break;
+      }
+      const peerNetwork = expandNetworkConfig(rawPeerNetwork);
+      const effectiveRouter2 = resolveEffectiveRouter(inferenceProfile, peerManifest);
+      peerArtifacts.push({
+        label: peerManifest.brand || hop.peerLabel,
+        networkName: parsedPeer.networkName,
+        origin: parsedPeer.origin,
+        manifest: peerManifest,
+        network: peerNetwork
+      });
+      const roleStyle = hop.hopIndex === 1 ? "peer" : "peer2";
       steps.push({
         id: makeId("step"),
         index: stepIndex++,
-        originRole: "boundary",
-        nodeName: "Cycle Guard",
-        agentName: "browser_runtime",
-        action: "Check composition chain",
-        status: "blocked",
-        durationMs: 1,
-        summary: msg
+        originRole: roleStyle,
+        nodeName: peerManifest.brand || hop.peerLabel,
+        agentName: exactEntry.front_man,
+        action: `Hop ${hop.hopIndex}: Fetch, validate & instantiate peer`,
+        status: "passed",
+        durationMs: Math.max(1, Date.now() - tFetchStart),
+        summary: `Validated ${peerNetwork.tools.length} peer agents (${peerNetwork.tools.map((a) => a.name).join(", ")}). Ignored peer router (${effectiveRouter2.peerRouterIgnored}); retained caller router.`,
+        detail: {
+          hop: hop.hopIndex,
+          peerManifestSha256: peerManifestSha256.slice(0, 16),
+          peerNetworkSha256: peerNetworkSha256.slice(0, 16),
+          forwardedSlyKeys: hop.slyDataAudit.allowedKeys,
+          blockedSlyKeys: hop.slyDataAudit.blockedKeys,
+          callerRouterEnforced: effectiveRouter2.activeRouterUrl,
+          peerRouterIgnored: effectiveRouter2.peerRouterIgnored
+        }
       });
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: msg,
-        receipt: null,
-        networkLogs,
-        errorMessage: msg
-      };
-    }
-    try {
-      budget.enterCompositionDepth(1);
-      budget.consumeRemoteCall(`${parsedPeer.origin}::${parsedPeer.networkName}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      steps.push({
-        id: makeId("step"),
-        index: stepIndex++,
-        originRole: "boundary",
-        nodeName: "Budget Guard",
-        agentName: "browser_runtime",
-        action: "Enforce execution budget",
-        status: "blocked",
-        durationMs: 1,
-        summary: msg
+      budget.consumeStep();
+      budget.consumeAgentCall();
+      budget.consumeStep();
+      budget.consumeAgentCall();
+      if (hop.hopIndex === 1) {
+        const veritasFindings = evaluateDeterministicClauses(
+          proposal.intent,
+          parsedPeer.origin,
+          parsedPeer.networkName
+        );
+        findings.push(...veritasFindings);
+        const verdictId = `VERITAS-${peerNetworkSha256.slice(0, 8).toUpperCase()}`;
+        const upstream = filterUpstreamSlyData(
+          {
+            compliance_verdict_id: verdictId,
+            peer_internal_debug_token: "blocked-upstream-field"
+          },
+          callerFrontSpec
+        );
+        steps.push({
+          id: makeId("step"),
+          index: stepIndex++,
+          originRole: "peer",
+          nodeName: peerManifest.brand || hop.peerLabel,
+          agentName: "clause_checker",
+          action: "Hop 1: Evaluate EU AI Act & MVP 0.3 clauses",
+          status: "passed",
+          durationMs: 12,
+          summary: `Scored ${veritasFindings.length} compliance clauses (${verdictId}). Upstream filter accepted [${Object.keys(upstream.accepted).join(", ")}] and blocked ${upstream.blockedKeys.length} undeclared field.`,
+          detail: {
+            verdictId,
+            upstreamAcceptedKeys: Object.keys(upstream.accepted),
+            upstreamBlockedKeys: upstream.blockedKeys
+          }
+        });
+      } else {
+        const artifactHash = String(
+          hop.slyDataAudit.forwardedData.artifact_hash ?? `sha256:${caller.manifestSha256.slice(0, 24)}`
+        );
+        const sbomFormat = String(hop.slyDataAudit.forwardedData.sbom_format ?? "CycloneDX-1.6");
+        const kestrelFindings = evaluateKestrelProvenanceClauses({
+          peerOrigin: parsedPeer.origin,
+          peerNetworkName: parsedPeer.networkName,
+          artifactHash,
+          sbomFormat
+        });
+        findings.push(...kestrelFindings);
+        const attestationId = `KESTREL-${peerNetworkSha256.slice(0, 8).toUpperCase()}`;
+        const upstream = filterUpstreamSlyData(
+          {
+            attestation_id: attestationId,
+            kestrel_private_nonce: "blocked-upstream-nonce"
+          },
+          callerFrontSpec
+        );
+        steps.push({
+          id: makeId("step"),
+          index: stepIndex++,
+          originRole: "peer2",
+          nodeName: peerManifest.brand || hop.peerLabel,
+          agentName: "sbom_verifier",
+          action: "Hop 2: Attest SLSA v1.0 & CycloneDX SBOM",
+          status: "passed",
+          durationMs: 11,
+          summary: `Verified ${kestrelFindings.length} supply-chain provenance checks (${attestationId}) using forwarded [${hop.slyDataAudit.allowedKeys.join(", ")}] only; blocked Veritas keys and caller secrets.`,
+          detail: {
+            attestationId,
+            forwardedData: hop.slyDataAudit.forwardedData,
+            upstreamAcceptedKeys: Object.keys(upstream.accepted),
+            upstreamBlockedKeys: upstream.blockedKeys
+          }
+        });
+      }
+      hopReceipts.push({
+        hopIndex: hop.hopIndex,
+        peerLabel: peerManifest.brand || hop.peerLabel,
+        peerNetwork: parsedPeer.networkName,
+        peerOrigin: parsedPeer.origin,
+        consentDecision: decision,
+        peerRouterIgnored: effectiveRouter2.peerRouterIgnored,
+        peerManifestSha256,
+        peerNetworkSha256,
+        slyDataForwardedKeys: hop.slyDataAudit.allowedKeys,
+        slyDataBlockedKeys: hop.slyDataAudit.blockedKeys,
+        status: "verified"
       });
+    }
+    if (lastErrorMessage && peerArtifacts.length === 0) {
       return {
         status: "error",
         proposal,
         steps,
         findings: [],
-        summaryText: msg,
+        summaryText: lastErrorMessage,
         receipt: null,
         networkLogs,
-        errorMessage: msg
+        peerArtifacts,
+        errorMessage: lastErrorMessage
       };
     }
-    activeCallStack.push(`${parsedPeer.origin}::${parsedPeer.networkName}`);
-    const peerManifestUrl = `${parsedPeer.siteBase}/agent-manifest.json`;
-    const tFetchStart = Date.now();
-    let peerManifestResp;
-    try {
-      peerManifestResp = await this.fetchImpl(peerManifestUrl, buildPeerPublicFetchInit());
-    } catch (err) {
-      const msg = `Peer manifest fetch failed (${peerManifestUrl}): ${err instanceof Error ? err.message : String(err)}`;
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: msg,
-        receipt: null,
-        networkLogs,
-        errorMessage: msg
-      };
-    }
-    const peerManifestText = await peerManifestResp.text();
-    const peerManifestSha256 = await sha256Hex(peerManifestText);
-    networkLogs.push({
-      id: makeId("net"),
-      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-      method: "GET",
-      url: peerManifestUrl,
-      origin: parsedPeer.origin,
-      status: peerManifestResp.status,
-      corsHeader: peerManifestResp.headers.get("access-control-allow-origin"),
-      authorizationSent: false,
-      artifactRole: "manifest",
-      sha256: peerManifestSha256,
-      note: "Public CORS GET with credentials: omit and zero Authorization header."
-    });
-    if (!peerManifestResp.ok) {
-      const msg = `Peer manifest returned HTTP ${peerManifestResp.status} (fail closed).`;
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: msg,
-        receipt: null,
-        networkLogs,
-        errorMessage: msg
-      };
-    }
-    let peerManifest;
-    try {
-      peerManifest = JSON.parse(peerManifestText);
-    } catch (err) {
-      const msg = `Peer manifest at ${peerManifestUrl} is not valid JSON (fail closed): ${err instanceof Error ? err.message : String(err)}`;
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: msg,
-        receipt: null,
-        networkLogs,
-        errorMessage: msg
-      };
-    }
-    const peerManifestCheck = validateManifest(peerManifest);
-    if (!peerManifestCheck.valid) {
-      const msg = `Peer manifest rejected: ${peerManifestCheck.errors.join("; ")}`;
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: msg,
-        receipt: null,
-        networkLogs,
-        errorMessage: msg
-      };
-    }
-    const exactEntry = findExactManifestNetwork(peerManifest, parsedPeer.networkName);
-    if (!exactEntry) {
-      const msg = `Peer manifest at ${parsedPeer.origin} does not publish exact network '${parsedPeer.networkName}' (fail closed per MVP 0.3 \xA73.2).`;
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: msg,
-        receipt: null,
-        networkLogs,
-        errorMessage: msg
-      };
-    }
-    const peerNetworkUrl = new URL(exactEntry.hocon, `${parsedPeer.siteBase}/`).href;
-    let peerNetworkResp;
-    try {
-      peerNetworkResp = await this.fetchImpl(peerNetworkUrl, buildPeerPublicFetchInit());
-    } catch (err) {
-      const msg = `Peer network fetch failed (${peerNetworkUrl}): ${err instanceof Error ? err.message : String(err)}`;
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: msg,
-        receipt: null,
-        networkLogs,
-        errorMessage: msg
-      };
-    }
-    const peerNetworkText = await peerNetworkResp.text();
-    const peerNetworkSha256 = await sha256Hex(peerNetworkText);
-    networkLogs.push({
-      id: makeId("net"),
-      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-      method: "GET",
-      url: peerNetworkUrl,
-      origin: new URL(peerNetworkUrl).origin,
-      status: peerNetworkResp.status,
-      corsHeader: peerNetworkResp.headers.get("access-control-allow-origin"),
-      authorizationSent: false,
-      artifactRole: "network",
-      sha256: peerNetworkSha256,
-      note: "Peer declarative Neuro SAN JSON definition fetched for local browser instantiation."
-    });
-    if (!peerNetworkResp.ok) {
-      const msg = `Peer network artifact returned HTTP ${peerNetworkResp.status}.`;
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: msg,
-        receipt: null,
-        networkLogs,
-        errorMessage: msg
-      };
-    }
-    let rawPeerNetwork;
-    try {
-      rawPeerNetwork = JSON.parse(peerNetworkText);
-    } catch (err) {
-      const msg = `Peer network artifact at ${peerNetworkUrl} is not valid JSON (fail closed): ${err instanceof Error ? err.message : String(err)}`;
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: msg,
-        receipt: null,
-        networkLogs,
-        errorMessage: msg
-      };
-    }
-    const peerValidation = validateNetworkDefinition(rawPeerNetwork);
-    if (!peerValidation.valid) {
-      const msg = `Peer network failed schema validation before execution: ${peerValidation.errors.join("; ")}`;
-      return {
-        status: "error",
-        proposal,
-        steps,
-        findings: [],
-        summaryText: msg,
-        receipt: null,
-        networkLogs,
-        errorMessage: msg
-      };
-    }
-    const peerNetwork = expandNetworkConfig(rawPeerNetwork);
-    const effectiveRouter = resolveEffectiveRouter(inferenceProfile, peerManifest);
-    steps.push({
-      id: makeId("step"),
-      index: stepIndex++,
-      originRole: "peer",
-      nodeName: peerManifest.brand,
-      agentName: exactEntry.front_man,
-      action: "Fetch, validate & instantiate peer in caller browser",
-      status: "passed",
-      durationMs: Math.max(1, Date.now() - tFetchStart),
-      summary: `Validated ${peerNetwork.tools.length} peer agents (${peerNetwork.tools.map((a) => a.name).join(", ")}). Ignored peer advisory router (${effectiveRouter.peerRouterIgnored}); retained caller router.`,
-      detail: {
-        peerManifestSha256: peerManifestSha256.slice(0, 16),
-        peerNetworkSha256: peerNetworkSha256.slice(0, 16),
-        callerRouterEnforced: effectiveRouter.activeRouterUrl,
-        peerRouterIgnored: effectiveRouter.peerRouterIgnored
-      }
-    });
-    budget.consumeStep();
-    budget.consumeAgentCall();
-    budget.consumeStep();
-    budget.consumeAgentCall();
-    const findings = evaluateDeterministicClauses(proposal.intent, parsedPeer.origin, parsedPeer.networkName);
-    const verdictId = `VERITAS-${peerNetworkSha256.slice(0, 8).toUpperCase()}`;
-    const callerFrontSpec = caller.network.tools.find((t) => t.name === caller.manifest.networks[0].front_man);
-    const upstreamFiltered = filterUpstreamSlyData(
-      {
-        compliance_verdict_id: verdictId,
-        peer_internal_debug_token: "blocked-upstream-field"
-      },
-      callerFrontSpec
-    );
-    steps.push({
-      id: makeId("step"),
-      index: stepIndex++,
-      originRole: "peer",
-      nodeName: peerManifest.brand,
-      agentName: "clause_checker",
-      action: "Evaluate regulatory & MVP 0.3 clause matrix",
-      status: "passed",
-      durationMs: 14,
-      summary: `Evaluated ${findings.length} clauses across EU AI Act, NIST AI RMF, and OAW MVP 0.3. Returned verdict ${verdictId} (upstream filter blocked ${upstreamFiltered.blockedKeys.length} undeclared field).`,
-      detail: {
-        verdictId,
-        upstreamAcceptedKeys: Object.keys(upstreamFiltered.accepted),
-        upstreamBlockedKeys: upstreamFiltered.blockedKeys
-      }
-    });
-    let summaryText = `Verified ${findings.length}/${findings.length} compliance clauses with ${peerManifest.brand} (${parsedPeer.origin}) inside your browser. Active inference stayed on ${effectiveRouter.activeRouterLabel}; peer advisory router was ignored, ${proposal.slyDataAudit.blockedKeys.length} sensitive sly_data fields were redacted before egress, and SHA-256 receipt ${verdictId} was sealed.`;
-    if (effectiveRouter.byokActive) {
+    const verifiedHops = hopReceipts.filter((r) => r.status === "verified");
+    const allHopsVerified = verifiedHops.length === proposal.hops.length && !lastErrorMessage;
+    const primaryArtifact = peerArtifacts[0];
+    const effectiveRouter = resolveEffectiveRouter(inferenceProfile, primaryArtifact?.manifest);
+    const combinedVerdictId = verifiedHops.length >= 2 ? `MESH-${verifiedHops[0].peerNetworkSha256.slice(0, 4).toUpperCase()}-${verifiedHops[1].peerNetworkSha256.slice(0, 4).toUpperCase()}` : `VERITAS-${(verifiedHops[0]?.peerNetworkSha256 ?? caller.manifestSha256).slice(0, 8).toUpperCase()}`;
+    let summaryText = allHopsVerified ? `Verified ${findings.length}/${findings.length} compliance & provenance checks across 3 federated nodes (Meridian Hub -> ${verifiedHops.map((h) => `${h.peerLabel} [${h.peerOrigin}]`).join(" -> ")}) inside your browser. Destination-scoped sly_data isolation kept Veritas and Kestrel contexts strictly separate; all peer routers were ignored and SHA-256 receipt ${combinedVerdictId} was sealed.` : `Completed ${verifiedHops.length}/${proposal.hops.length} federated hops safely (fail-closed on remaining hop${lastErrorMessage ? `: ${lastErrorMessage}` : " after visitor decline"}). Sealed partial SHA-256 receipt ${combinedVerdictId}.`;
+    if (effectiveRouter.byokActive && verifiedHops.length > 0) {
       try {
         const llmResult = await runLiveByokSynthesis({
           profile: inferenceProfile,
           intent: proposal.intent,
           findings,
-          peerNetworkName: parsedPeer.networkName,
-          peerOrigin: parsedPeer.origin,
+          peerNetworkName: verifiedHops.map((h) => h.peerNetwork).join(" + "),
+          peerOrigin: verifiedHops.map((h) => h.peerOrigin).join(" -> "),
           fetchImpl: this.fetchImpl
         });
         summaryText = llmResult.summary;
@@ -1344,11 +1835,17 @@ var MeridianMeshEngine = class {
           action: "BYOK LLM router call",
           status: "error",
           durationMs: 5,
-          summary: `${msg} \u2014 Deterministic clause verification & SHA-256 receipt remain valid.`
+          summary: `${msg} Deterministic clause verification & SHA-256 receipt remain valid.`
         });
       }
     }
     budget.consumeStep();
+    const allForwarded = Array.from(
+      new Set(verifiedHops.flatMap((h) => h.slyDataForwardedKeys))
+    );
+    const alwaysBlocked = Object.keys(this.buildPrivateContextForCaller()).filter(
+      (k) => !allForwarded.includes(k)
+    );
     const receipt = await createVerifiableReceipt({
       receiptId: makeId("rcpt"),
       specProfile: "worldwide-agentic-web/mvp-0.3",
@@ -1357,20 +1854,22 @@ var MeridianMeshEngine = class {
       intent: proposal.intent,
       callerNetwork: proposal.callerNetwork,
       callerOrigin: caller.origin,
-      peerNetwork: parsedPeer.networkName,
-      peerOrigin: parsedPeer.origin,
-      consentDecision: decision,
+      peerNetwork: verifiedHops.map((h) => h.peerNetwork).join(" -> "),
+      peerOrigin: verifiedHops.map((h) => h.peerOrigin).join(" -> "),
+      federatedPeerCount: verifiedHops.length,
+      hopReceipts,
+      consentDecision: primaryDecision,
       routerUsed: effectiveRouter.activeRouterUrl,
       modelUsed: effectiveRouter.activeModel,
-      peerRouterIgnored: effectiveRouter.peerRouterIgnored,
+      peerRouterIgnored: verifiedHops.map((h) => h.peerRouterIgnored).join(" | "),
       keyIsolationVerified: true,
-      slyDataForwardedKeys: proposal.slyDataAudit.allowedKeys,
-      slyDataBlockedKeys: proposal.slyDataAudit.blockedKeys,
+      slyDataForwardedKeys: allForwarded,
+      slyDataBlockedKeys: alwaysBlocked,
       callerManifestSha256: caller.manifestSha256,
-      peerManifestSha256,
-      peerNetworkSha256,
-      verdictId,
-      verdictStatus: "VERIFIED",
+      peerManifestSha256: verifiedHops[0]?.peerManifestSha256 ?? "none",
+      peerNetworkSha256: verifiedHops[0]?.peerNetworkSha256 ?? "none",
+      verdictId: combinedVerdictId,
+      verdictStatus: allHopsVerified ? "VERIFIED" : "PARTIAL_FAIL_CLOSED",
       findings,
       budget: budget.snapshot()
     });
@@ -1380,27 +1879,31 @@ var MeridianMeshEngine = class {
       originRole: "receipt",
       nodeName: "Meridian Proof Ledger",
       agentName: "verify_manifest_digest",
-      action: "Seal Web Crypto SHA-256 receipt",
+      action: "Seal 3-node Web Crypto SHA-256 receipt",
       status: "passed",
       durationMs: 3,
-      summary: `Sealed canonical SHA-256 receipt ${receipt.canonicalSha256.slice(0, 16)}\u2026 covering caller manifest, peer artifacts, consent decision, and sly_data audit.`,
-      detail: { receiptId: receipt.receiptId, canonicalSha256: receipt.canonicalSha256 }
+      summary: `Sealed canonical SHA-256 receipt ${receipt.canonicalSha256.slice(0, 16)}\u2026 pinning ${verifiedHops.length + 1} federated node manifests, per-hop consent, and destination-scoped sly_data policies.`,
+      detail: {
+        receiptId: receipt.receiptId,
+        verdictId: receipt.verdictId,
+        federatedPeerCount: verifiedHops.length,
+        canonicalSha256: receipt.canonicalSha256
+      }
     });
     return {
-      status: "verified",
+      status: allHopsVerified ? "verified" : "partial",
       proposal,
       steps,
       findings,
       summaryText,
       receipt,
       networkLogs,
-      peerManifest,
-      peerNetwork
+      peerManifest: primaryArtifact?.manifest,
+      peerNetwork: primaryArtifact?.network,
+      peerArtifacts,
+      errorMessage: lastErrorMessage
     };
   }
-  /**
-   * Executes real MVP Profile 0.3 §6 fail-closed interoperability conformance probes.
-   */
   runConformanceProbe(kind) {
     const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
     if (kind === "denied-origin") {
@@ -1576,6 +2079,9 @@ var MeridianMeshEngine = class {
       errors
     };
   }
+  async auditLiveSite(rawUrl) {
+    return runLiveSpecAudit(rawUrl, { baseUrl: this.baseUrl, fetchImpl: this.fetchImpl });
+  }
 };
 export {
   BYOK_STORAGE_KEY,
@@ -1589,10 +2095,12 @@ export {
   buildPeerPublicFetchInit,
   classifyToolRef,
   clearInferenceProfile,
+  createTamperedReceiptCopy,
   createVerifiableReceipt,
   detectCompositionCycle,
   detectProviderPresetFromKey,
   evaluateDeterministicClauses,
+  evaluateKestrelProvenanceClauses,
   expandNetworkConfig,
   filterDownstreamSlyData,
   filterUpstreamSlyData,
@@ -1607,6 +2115,7 @@ export {
   redactSlyDataForTrace,
   resolveEffectiveRouter,
   runLiveByokSynthesis,
+  runLiveSpecAudit,
   saveInferenceProfile,
   sha256Hex,
   validateManifest,

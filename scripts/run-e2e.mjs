@@ -6,7 +6,8 @@ import { startStaticCorsServer } from './serve-mesh.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const distDir = path.join(root, 'dist');
-const peerDir = path.join(distDir, 'peers', 'veritas');
+const veritasDir = path.join(distDir, 'peers', 'veritas');
+const kestrelDir = path.join(distDir, 'peers', 'kestrel');
 const shotsDir = path.join(root, 'shots');
 const materialsDir = path.resolve(root, '..', '..', 'materials');
 const captureMode = process.argv.includes('--capture');
@@ -15,8 +16,10 @@ mkdirSync(shotsDir, { recursive: true });
 mkdirSync(materialsDir, { recursive: true });
 
 const hubServer = await startStaticCorsServer(distDir, '127.0.0.1', 0);
-const peerServer = await startStaticCorsServer(peerDir, 'localhost', 0);
-const peerNetworkUrl = `${peerServer.origin}/veritas_compliance_peer`;
+const veritasServer = await startStaticCorsServer(veritasDir, 'localhost', 0);
+const kestrelServer = await startStaticCorsServer(kestrelDir, '127.0.0.1', 0);
+const veritasUrl = `${veritasServer.origin}/veritas_compliance_peer`;
+const kestrelUrl = `${kestrelServer.origin}/kestrel_provenance_peer`;
 
 const browser = await chromium.launch({
   executablePath: findLocalChromium(),
@@ -26,6 +29,11 @@ const browser = await chromium.launch({
 
 function assert(cond, msg) {
   if (!cond) throw new Error(`E2E assertion failed: ${msg}`);
+}
+
+async function saveShot(page, filename) {
+  await page.screenshot({ path: path.join(materialsDir, filename), fullPage: false });
+  await page.screenshot({ path: path.join(shotsDir, filename), fullPage: false });
 }
 
 try {
@@ -38,11 +46,10 @@ try {
   });
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
-  // Load caller hub bound to distinct second-origin Veritas peer
-  const targetUrl = `${hubServer.origin}/?peer=${encodeURIComponent(peerNetworkUrl)}`;
+  const targetUrl = `${hubServer.origin}/?peer=${encodeURIComponent(veritasUrl)}&kestrel=${encodeURIComponent(kestrelUrl)}`;
   await page.goto(targetUrl, { waitUntil: 'networkidle' });
 
-  // 1. Verify initial render, SVG logo, and pre-validated proposal card
+  // 1. Verify initial render, SVG logo, zero clipping, and zero peer contact pre-consent
   await page.waitForSelector('[data-testid="orchestration-proposal"]');
   const titleText = await page.textContent('h1');
   assert(titleText && titleText.includes('Verify federated web agents'), 'Hero heading rendered');
@@ -51,71 +58,69 @@ try {
     [...document.images].filter((img) => !img.complete || img.naturalWidth === 0).length
   );
   assert(brokenImages === 0, 'Zero broken images on initial load');
-
-  // Verify ZERO peer requests fired before consent
-  assert(
-    peerServer.requestLog.length === 0,
-    `Expected 0 peer requests before consent, got ${peerServer.requestLog.length}`
-  );
+  assert(veritasServer.requestLog.length === 0, 'Expected 0 Veritas requests pre-consent');
+  assert(kestrelServer.requestLog.length === 0, 'Expected 0 Kestrel requests pre-consent');
 
   if (captureMode) {
-    await page.screenshot({ path: path.join(materialsDir, '01_mesh_overview.png'), fullPage: false });
-    await page.screenshot({ path: path.join(shotsDir, '01_mesh_overview.png'), fullPage: false });
+    await saveShot(page, '01_mesh_overview.png');
   }
 
-  // 2. Open Trust Boundary Consent native <dialog>
+  // 2. Open Hop 1 Trust Boundary Consent native <dialog>
   await page.click('[data-testid="review-and-run-btn"]');
-  await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"]');
+  await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="1"]');
 
   if (captureMode) {
-    await page.screenshot({
-      path: path.join(materialsDir, '02_peer_consent_boundary.png'),
-      fullPage: false,
-    });
-    await page.screenshot({
-      path: path.join(shotsDir, '02_peer_consent_boundary.png'),
-      fullPage: false,
-    });
+    await saveShot(page, '02_peer_consent_boundary.png');
   }
 
-  // 3. Test Decline (Fail Closed) -> ZERO peer fetches must occur!
+  // 3. Test Decline (Fail Closed) -> ZERO peer fetches to Veritas OR Kestrel
   await page.click('[data-testid="consent-decline-btn"]');
-  await page.waitForSelector('[data-testid="outcome-status-badge"]');
-  const declinedBadge = await page.textContent('[data-testid="outcome-status-badge"]');
-  assert(declinedBadge?.includes('Declined'), `Expected Declined badge, got ${declinedBadge}`);
-  assert(
-    peerServer.requestLog.length === 0,
-    `Expected 0 peer requests after Decline, got ${peerServer.requestLog.length}`
-  );
+  await page.waitForSelector('[data-outcome-status="declined"]');
+  assert(veritasServer.requestLog.length === 0, 'Expected 0 Veritas requests after Decline');
+  assert(kestrelServer.requestLog.length === 0, 'Expected 0 Kestrel requests after Decline');
 
-  // 4. Re-open consent and Approve Once -> real cross-origin CORS fetch to Veritas peer!
+  // 4. Re-open consent -> Approve Hop 1 (Veritas) -> Approve Hop 2 (Kestrel)
   await page.click('[data-testid="review-and-run-btn"]');
-  await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"]');
+  await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="1"]');
   await page.click('[data-testid="consent-allow-once-btn"]');
+
+  await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="2"]');
+  await page.click('[data-testid="consent-allow-once-btn"]');
+
   await page.waitForSelector('[data-outcome-status="verified"]');
   await page.waitForSelector('[data-testid="verifiable-receipt"]');
 
   const verifiedBadge = await page.textContent('[data-testid="outcome-status-badge"]');
-  assert(verifiedBadge?.includes('Verified'), `Expected Verified badge, got ${verifiedBadge}`);
+  assert(verifiedBadge?.includes('Verified · 3 Nodes'), `Expected Verified · 3 Nodes, got ${verifiedBadge}`);
 
-  // Prove peer server actually received cross-origin CORS GETs with ZERO Authorization headers
-  const manifestHit = peerServer.requestLog.find((r) => r.path === '/agent-manifest.json');
-  const networkHit = peerServer.requestLog.find(
-    (r) => r.path === '/veritas_compliance_peer.network.json'
-  );
-  assert(Boolean(manifestHit), 'Peer server received real GET /agent-manifest.json');
-  assert(Boolean(networkHit), 'Peer server received real GET /veritas_compliance_peer.network.json');
+  // Prove BOTH peer origins received real CORS GETs with ZERO Authorization headers
   assert(
-    peerServer.requestLog.every((r) => !r.authorizationPresent),
-    'Zero Authorization headers ever reached peer origin'
+    veritasServer.requestLog.some((r) => r.path === '/agent-manifest.json'),
+    'Veritas server received GET /agent-manifest.json'
+  );
+  assert(
+    veritasServer.requestLog.some((r) => r.path === '/veritas_compliance_peer.network.json'),
+    'Veritas server received GET /veritas_compliance_peer.network.json'
+  );
+  assert(
+    kestrelServer.requestLog.some((r) => r.path === '/agent-manifest.json'),
+    'Kestrel server received GET /agent-manifest.json'
+  );
+  assert(
+    kestrelServer.requestLog.some((r) => r.path === '/kestrel_provenance_peer.network.json'),
+    'Kestrel server received GET /kestrel_provenance_peer.network.json'
+  );
+  assert(
+    veritasServer.requestLog.every((r) => !r.authorizationPresent) &&
+      kestrelServer.requestLog.every((r) => !r.authorizationPresent),
+    'Zero Authorization headers ever reached any peer origin'
   );
 
-  // 5. Verify live SHA-256 receipt integrity check button
+  // 5. Verify live SHA-256 receipt integrity check button + conformance probe
   await page.click('[data-testid="verify-receipt-btn"]');
   const verifyMsg = await page.textContent('[data-testid="verify-receipt-status"]');
   assert(verifyMsg?.includes('SHA-256 verified cleanly'), `Receipt verification failed: ${verifyMsg}`);
 
-  // 6. Trigger a real Fail-Closed Conformance Probe
   await page.click('[data-testid="run-probe-denied-origin"]');
   const probeMsg = await page.textContent('[data-testid="probe-result-denied-origin"]');
   assert(probeMsg?.includes('PASS'), `Expected PASS on denied-origin probe, got ${probeMsg}`);
@@ -126,22 +131,40 @@ try {
       if (el) el.scrollIntoView({ block: 'start', behavior: 'instant' });
     });
     await page.waitForTimeout(150);
-    await page.screenshot({
-      path: path.join(materialsDir, '03_live_execution_trace.png'),
-      fullPage: false,
-    });
-    await page.screenshot({
-      path: path.join(shotsDir, '03_live_execution_trace.png'),
-      fullPage: false,
-    });
+    await saveShot(page, '03_live_execution_trace.png');
   }
 
-  // 7. Test Protocol & Network Drawer + Custom Peer URL Inspector
+  // 6. Trigger Tamper Check simulation + open Protocol Drawer Live Spec Auditor for 05_multi_hop_receipt.png
+  await page.click('[data-testid="toggle-tamper-btn"]');
+  const tamperKind = await page.getAttribute('[data-testid="verify-receipt-status"]', 'data-verify-kind');
+  assert(tamperKind === 'tampered', `Expected tampered state, got ${tamperKind}`);
+
+  if (captureMode) {
+    // Scroll to frame Hop 1 Veritas + Hop 2 Kestrel specialist steps, 7-row multi-peer findings table, AND sticky tampered receipt
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="execution-outcome"]');
+      if (el) {
+        const top = el.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo({ top: top + 745, behavior: 'instant' });
+      }
+    });
+    await page.waitForTimeout(150);
+    await saveShot(page, '05_multi_hop_receipt.png');
+  }
+
+  // Restore Sealed receipt cleanly
+  await page.click('[data-testid="toggle-tamper-btn"]');
+  const restoredKind = await page.getAttribute('[data-testid="verify-receipt-status"]', 'data-verify-kind');
+  assert(restoredKind === 'ok', `Expected restored ok state, got ${restoredKind}`);
+
+  // 7. Test Protocol & Network Drawer + Live Spec Auditor on live Kestrel peer
   await page.click('[data-testid="open-protocol-drawer"]');
   await page.waitForSelector('[data-testid="protocol-drawer"]');
-  await page.click('[data-testid="tab-public-json"]');
-  const jsonText = await page.textContent('[data-testid="protocol-json-viewer"]');
-  assert(jsonText?.includes('meridian_research_hub'), 'Protocol JSON viewer shows caller manifest');
+  await page.click('[data-testid="tab-spec-auditor"]');
+  await page.click('[data-testid="audit-quick-kestrel"]');
+  await page.waitForSelector('[data-testid="spec-audit-report"][data-overall-status="PASS"]');
+  const auditSummary = await page.textContent('[data-testid="spec-audit-report"]');
+  assert(auditSummary?.includes('8 PASS / 0 WARN / 0 FAIL'), `Expected 8 PASS live audit, got ${auditSummary}`);
   await page.click('[data-testid="close-protocol-drawer"]');
 
   // 8. Test BYOK Inference Drawer save & clear
@@ -149,10 +172,7 @@ try {
   await page.waitForSelector('[data-testid="inference-drawer"]');
   await page.fill('[data-testid="byok-key-input"]', 'otk_v1_eu_demo_test_key_1234');
   const detectedBase = await page.inputValue('[data-testid="byok-baseurl-input"]');
-  assert(
-    detectedBase === 'https://eu.api.otari.ai/api/v1',
-    `Expected EU Otari auto-detect, got ${detectedBase}`
-  );
+  assert(detectedBase === 'https://eu.api.otari.ai/api/v1', `Expected EU Otari auto-detect, got ${detectedBase}`);
   await page.click('[data-testid="clear-byok-btn"]');
   await page.click('[data-testid="close-inference-drawer"]');
 
@@ -166,14 +186,7 @@ try {
   assert(!mobileOverflow, 'Mobile 390px viewport has zero horizontal overflow');
 
   if (captureMode) {
-    await mobilePage.screenshot({
-      path: path.join(materialsDir, '04_mobile_390px.png'),
-      fullPage: false,
-    });
-    await mobilePage.screenshot({
-      path: path.join(shotsDir, '04_mobile_390px.png'),
-      fullPage: false,
-    });
+    await saveShot(mobilePage, '04_mobile_390px.png');
   }
   await mobilePage.close();
 
@@ -181,10 +194,11 @@ try {
   assert(pageErrors.length === 0, `Uncaught page errors found: ${pageErrors.join('; ')}`);
 
   console.log(
-    `E2E PASS: Cross-origin dual-node flow verified (${hubServer.origin} -> ${peerServer.origin}), 0 console errors, 0 broken images, 0 peer auth leaks.`
+    `E2E PASS: 3-origin multi-hop flow verified (${hubServer.origin} -> ${veritasServer.origin} -> ${kestrelServer.origin}), Tamper Check + Live Spec Auditor PASS, 0 console errors, 0 broken images, 0 peer auth leaks.`
   );
 } finally {
   await browser.close();
+  await kestrelServer.close();
+  await veritasServer.close();
   await hubServer.close();
-  await peerServer.close();
 }

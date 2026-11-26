@@ -1,0 +1,76 @@
+{
+  "metadata": {
+    "description": "Kestrel Provenance Peer — Independent two-agent SLSA provenance, CycloneDX/SPDX SBOM, and SHA-256 artifact integrity attestation network.",
+    "version": "0.3.0",
+    "spec_profile": "worldwide-agentic-web/mvp-0.3"
+  },
+  "llm_config": {
+    "model_name": "alibaba/qwen3.8-flash"
+  },
+  "max_steps": 6,
+  "max_execution_seconds": 30,
+  "commondefs": {
+    "replacement_strings": {
+      "peer_name": "Kestrel Provenance Peer",
+      "attestation_policy": "Evaluate SLSA L2 provenance, SBOM schema integrity (CycloneDX/SPDX), and immutable digest chains strictly from forwarded artifact_hash and sbom_format context. Never request caller credentials, email, or compliance jurisdiction data."
+    }
+  },
+  "tools": [
+    {
+      "name": "kestrel_attestor",
+      "function": {
+        "description": "Front agent of Kestrel Provenance Peer. Coordinates SBOM and cryptographic digest checks with sbom_verifier and returns an auditable attestation ID.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "description": "Bounded provenance verification request (<=140 chars recommended)."
+            }
+          },
+          "required": [
+            "request"
+          ]
+        }
+      },
+      "instructions": "You are the front attestor for {peer_name}. {attestation_policy} Delegate SBOM and digest validation to sbom_verifier and return a structured attestation verdict.",
+      "allow": {
+        "to_downstream": {
+          "sly_data": []
+        },
+        "to_upstream": {
+          "sly_data": [
+            "attestation_id"
+          ]
+        }
+      },
+      "tools": [
+        "sbom_verifier"
+      ]
+    },
+    {
+      "name": "sbom_verifier",
+      "function": {
+        "description": "Internal provenance specialist auditing SLSA build provenance, CycloneDX SBOM structure, and SHA-256 artifact pinning.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "artifact_hash": {
+              "type": "string",
+              "description": "SHA-256 digest of the artifact under review."
+            },
+            "sbom_format": {
+              "type": "string",
+              "description": "SBOM schema format (CycloneDX-1.6 or SPDX-2.3)."
+            }
+          },
+          "required": [
+            "artifact_hash"
+          ]
+        }
+      },
+      "instructions": "Verify SLSA-L2-PROVENANCE, SBOM-CDX-1.6, and OAW-ARTIFACT-PINNING checks and return factual PASS, REVIEW, or FAIL outcomes.",
+      "tools": []
+    }
+  ]
+}

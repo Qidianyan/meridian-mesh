@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kestrel Provenance Peer — Open Agentic Web MVP 0.3 Node</title>
+    <style>
+      :root {
+        --bg-canvas: #FAF8F4;
+        --bg-surface: #F1EDE4;
+        --ink-primary: #1E1B18;
+        --ink-muted: #5E564D;
+        --accent-sage: #3D6B52;
+        --border-grid: #DCD6CB;
+      }
+      body {
+        margin: 0;
+        padding: 40px 24px;
+        background: var(--bg-canvas);
+        color: var(--ink-primary);
+        font-family: system-ui, -apple-system, sans-serif;
+        line-height: 1.55;
+      }
+      main {
+        max-width: 720px;
+        margin: 0 auto;
+        border: 1px solid var(--border-grid);
+        border-top: 3px solid var(--accent-sage);
+        background: #FDFBF7;
+        padding: 32px;
+      }
+      h1 { margin: 0 0 12px; font-size: 1.75rem; letter-spacing: -0.02em; }
+      p { color: var(--ink-muted); max-width: 60ch; }
+      ul { padding-left: 20px; }
+      a { color: var(--accent-sage); font-weight: 600; }
+      code { background: var(--bg-surface); padding: 2px 6px; font-size: 0.9em; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Kestrel Provenance Peer</h1>
+      <p>
+        Independent Open Agentic Web (MVP Profile 0.3) peer node verifying SLSA v1.0 provenance,
+        CycloneDX/SPDX SBOM manifests, and multi-hop SHA-256 artifact pinning strictly inside the
+        caller visitor's browser after explicit consent.
+      </p>
+      <ul>
+        <li>Manifest: <a href="./agent-manifest.json"><code>./agent-manifest.json</code></a></li>
+        <li>Network definition: <a href="./kestrel_provenance_peer.network.json"><code>./kestrel_provenance_peer.network.json</code></a></li>
+        <li>Link map: <a href="./links.json"><code>./links.json</code></a></li>
+        <li>Discovery: <a href="./.well-known/nsdeploy.json"><code>./.well-known/nsdeploy.json</code></a></li>
+      </ul>
+    </main>
+  </body>
+</html>

@@ -64,7 +64,10 @@ export interface AgentManifest {
 }
 
 export interface AgentAllowBlock {
-  to_downstream?: { sly_data?: string[] };
+  to_downstream?: {
+    sly_data?: string[];
+    by_destination?: Record<string, string[]>;
+  };
   to_upstream?: { sly_data?: string[] };
 }
 
@@ -153,6 +156,21 @@ export interface SlyDataBoundaryAudit {
   redactedTracePreview: Record<string, string>;
 }
 
+export interface PeerHopProposal {
+  hopIndex: number;
+  totalHops: number;
+  peerReference: string;
+  peerLabel: string;
+  peerNetworkUrl: string;
+  peerOrigin: string;
+  peerNetworkName: string;
+  roleSummary: string;
+  agentFlowLabel: string;
+  boundedRequestPreview: string;
+  peerPermissions: string[];
+  slyDataAudit: SlyDataBoundaryAudit;
+}
+
 export interface OrchestrationProposal {
   proposalId: string;
   intent: string;
@@ -160,6 +178,8 @@ export interface OrchestrationProposal {
   callerNetwork: string;
   callerFrontAgent: string;
   localAgents: string[];
+  hops: PeerHopProposal[];
+  // Primary hop (Hop 1) fields kept for direct summary inspection
   peerReference: string;
   peerLabel: string;
   peerNetworkUrl: string;
@@ -179,6 +199,10 @@ export type ConsentDecision = 'allow-once' | 'allow-session' | 'decline';
 
 export interface TrustBoundaryConsentRequest {
   proposal: OrchestrationProposal;
+  hop: PeerHopProposal;
+  hopIndex: number;
+  totalHops: number;
+  peerLabel: string;
   destinationOrigin: string;
   destinationNetwork: string;
   requestPreview: string;
@@ -197,7 +221,7 @@ export interface NetworkLogEntry {
   status: number;
   corsHeader: string | null;
   authorizationSent: boolean;
-  artifactRole: 'manifest' | 'network' | 'links' | 'inference' | 'probe';
+  artifactRole: 'manifest' | 'network' | 'links' | 'inference' | 'probe' | 'audit';
   sha256?: string;
   note?: string;
 }
@@ -205,7 +229,7 @@ export interface NetworkLogEntry {
 export interface ExecutionStep {
   id: string;
   index: number;
-  originRole: 'caller' | 'boundary' | 'peer' | 'receipt';
+  originRole: 'caller' | 'boundary' | 'peer' | 'peer2' | 'receipt';
   nodeName: string;
   agentName: string;
   action: string;
@@ -221,6 +245,21 @@ export interface ComplianceFinding {
   title: string;
   status: 'PASS' | 'REVIEW' | 'FAIL';
   evidence: string;
+  sourcePeer?: string;
+}
+
+export interface PeerHopReceipt {
+  hopIndex: number;
+  peerLabel: string;
+  peerNetwork: string;
+  peerOrigin: string;
+  consentDecision: ConsentDecision;
+  peerRouterIgnored: string;
+  peerManifestSha256: string;
+  peerNetworkSha256: string;
+  slyDataForwardedKeys: string[];
+  slyDataBlockedKeys: string[];
+  status: 'verified' | 'declined' | 'error';
 }
 
 export interface VerifiableReceipt {
@@ -233,6 +272,8 @@ export interface VerifiableReceipt {
   callerOrigin: string;
   peerNetwork: string;
   peerOrigin: string;
+  federatedPeerCount: number;
+  hopReceipts: PeerHopReceipt[];
   consentDecision: ConsentDecision;
   routerUsed: string;
   modelUsed: string;
@@ -244,14 +285,22 @@ export interface VerifiableReceipt {
   peerManifestSha256: string;
   peerNetworkSha256: string;
   verdictId: string;
-  verdictStatus: 'VERIFIED' | 'DECLINED_FAIL_CLOSED' | 'FAILED_CLOSED';
+  verdictStatus: 'VERIFIED' | 'PARTIAL_FAIL_CLOSED' | 'DECLINED_FAIL_CLOSED' | 'FAILED_CLOSED';
   findings: ComplianceFinding[];
   budget: BudgetSnapshot;
   canonicalSha256: string;
 }
 
+export interface PeerArtifactBundle {
+  label: string;
+  networkName: string;
+  origin: string;
+  manifest: AgentManifest;
+  network: AgentNetworkDefinition;
+}
+
 export interface ExecutionOutcome {
-  status: 'verified' | 'declined' | 'error';
+  status: 'verified' | 'partial' | 'declined' | 'error';
   proposal: OrchestrationProposal;
   steps: ExecutionStep[];
   findings: ComplianceFinding[];
@@ -260,6 +309,7 @@ export interface ExecutionOutcome {
   networkLogs: NetworkLogEntry[];
   peerManifest?: AgentManifest;
   peerNetwork?: AgentNetworkDefinition;
+  peerArtifacts: PeerArtifactBundle[];
   errorMessage?: string;
 }
 
@@ -272,6 +322,31 @@ export interface ConformanceProbeResult {
   summary: string;
   errorReported: string;
   checkedAt: string;
+}
+
+export interface LiveSpecAuditItem {
+  id: string;
+  check: string;
+  specRef: string;
+  status: 'PASS' | 'WARN' | 'FAIL';
+  detail: string;
+  remediation?: string;
+}
+
+export interface LiveSpecAuditReport {
+  targetUrl: string;
+  siteBase: string;
+  origin: string;
+  networkName: string | null;
+  auditedAt: string;
+  passCount: number;
+  warnCount: number;
+  failCount: number;
+  overallStatus: 'PASS' | 'WARN' | 'FAIL';
+  corsHeader: string | null;
+  manifestSha256?: string;
+  networkSha256?: string;
+  items: LiveSpecAuditItem[];
 }
 
 export interface SiteActionDefinition {

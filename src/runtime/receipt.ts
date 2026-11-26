@@ -35,3 +35,17 @@ export async function verifyReceiptIntegrity(
     computed,
   };
 }
+
+/**
+ * Produces an in-memory 1-character tampered copy of a sealed receipt without
+ * recalculating `canonicalSha256`, for live Web Crypto integrity verification demos.
+ */
+export function createTamperedReceiptCopy(receipt: VerifiableReceipt): VerifiableReceipt {
+  const lastChar = receipt.verdictId.slice(-1);
+  const flippedChar = lastChar === 'X' ? 'Z' : 'X';
+  const tamperedVerdictId = `${receipt.verdictId.slice(0, -1)}${flippedChar}`;
+  return {
+    ...receipt,
+    verdictId: tamperedVerdictId,
+  };
+}

@@ -1,0 +1,8 @@
+{
+  "protocol": "nsdeploy-agent/v1",
+  "site": "Kestrel Provenance Peer",
+  "manifest": "../agent-manifest.json",
+  "spec_profile": "worldwide-agentic-web/mvp-0.3",
+  "default_network": "kestrel_provenance_peer",
+  "front_man": "kestrel_attestor"
+}

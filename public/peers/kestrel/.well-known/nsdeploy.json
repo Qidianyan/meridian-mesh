@@ -1,0 +1,18 @@
+{
+  "protocol": "nsdeploy-link/v1",
+  "exports": [
+    {
+      "network": "kestrel_provenance_peer",
+      "front_man": "kestrel_attestor",
+      "aliases": [
+        "kestrel_provenance_peer",
+        "kestrel_attestor"
+      ],
+      "url": "kestrel_provenance_peer"
+    }
+  ],
+  "imports": [],
+  "link_updates": {
+    "mode": "browser-local"
+  }
+}

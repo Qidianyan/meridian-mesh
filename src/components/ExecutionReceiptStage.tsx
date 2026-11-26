@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { verifyReceiptIntegrity } from '../runtime/receipt';
+import { createTamperedReceiptCopy, verifyReceiptIntegrity } from '../runtime/receipt';
 import type { ConformanceProbeResult, ExecutionOutcome } from '../runtime/types';
 
 interface ExecutionReceiptStageProps {
@@ -54,20 +54,54 @@ export function ExecutionReceiptStage({
   onRequestExportReceipt,
   exportStatusMessage,
 }: ExecutionReceiptStageProps) {
-  const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
+  const [tamperedActive, setTamperedActive] = useState(false);
+  const [verifyState, setVerifyState] = useState<{ kind: 'ok' | 'tampered'; text: string } | null>(null);
 
   useEffect(() => {
-    setVerifyMessage(null);
+    setTamperedActive(false);
+    setVerifyState(null);
   }, [outcome?.receipt?.receiptId]);
 
+  const activeReceipt = outcome?.receipt
+    ? tamperedActive
+      ? createTamperedReceiptCopy(outcome.receipt)
+      : outcome.receipt
+    : null;
+
   const handleVerifyDigest = async () => {
+    if (!activeReceipt) return;
+    const check = await verifyReceiptIntegrity(activeReceipt);
+    if (check.valid) {
+      setVerifyState({
+        kind: 'ok',
+        text: `SHA-256 verified cleanly in browser Web Crypto (${check.computed.slice(0, 16)}…). Zero tampering detected.`,
+      });
+    } else {
+      setVerifyState({
+        kind: 'tampered',
+        text: `Tamper detected · Digest mismatch (expected ${check.expected.slice(0, 12)}…, computed ${check.computed.slice(0, 12)}…).`,
+      });
+    }
+  };
+
+  const handleToggleTamper = async () => {
     if (!outcome?.receipt) return;
-    const check = await verifyReceiptIntegrity(outcome.receipt);
-    setVerifyMessage(
-      check.valid
-        ? `SHA-256 verified cleanly in browser Web Crypto (${check.computed.slice(0, 16)}…). Zero tampering detected.`
-        : `Integrity mismatch: expected ${check.expected.slice(0, 12)}…, computed ${check.computed.slice(0, 12)}…`
-    );
+    if (!tamperedActive) {
+      const tampered = createTamperedReceiptCopy(outcome.receipt);
+      setTamperedActive(true);
+      const check = await verifyReceiptIntegrity(tampered);
+      setVerifyState({
+        kind: 'tampered',
+        text: `Tamper detected · Digest mismatch! Altered verdictId to ${tampered.verdictId}: expected ${check.expected.slice(0, 12)}…, computed ${check.computed.slice(0, 12)}….`,
+      });
+    } else {
+      setTamperedActive(false);
+      const check = await verifyReceiptIntegrity(outcome.receipt);
+      setVerifyState({
+        kind: 'ok',
+        text: `Sealed receipt restored · SHA-256 verified cleanly (${check.computed.slice(0, 16)}…). Zero tampering detected.`,
+      });
+    }
   };
 
   return (
@@ -81,13 +115,15 @@ export function ExecutionReceiptStage({
         >
           <div className="panel-block">
             <div className="panel-bar">
-              <h2 className="panel-heading">Live browser execution trace</h2>
+              <h2 className="panel-heading">Live 3-node browser execution trace</h2>
               <span className={`status-mark ${outcome.status}`} data-testid="outcome-status-badge">
                 {outcome.status === 'verified'
-                  ? 'Verified'
-                  : outcome.status === 'declined'
-                    ? 'Declined · Fail Closed'
-                    : 'Blocked · Fail Closed'}
+                  ? 'Verified · 3 Nodes'
+                  : outcome.status === 'partial'
+                    ? 'Partial · Fail Closed'
+                    : outcome.status === 'declined'
+                      ? 'Declined · Fail Closed'
+                      : 'Blocked · Fail Closed'}
               </span>
             </div>
 
@@ -126,16 +162,16 @@ export function ExecutionReceiptStage({
                   <thead>
                     <tr>
                       <th>Clause</th>
-                      <th>Framework</th>
+                      <th>Peer</th>
                       <th>Status</th>
                       <th>Grounded evidence</th>
                     </tr>
                   </thead>
                   <tbody>
                     {outcome.findings.map((finding) => (
-                      <tr key={finding.clauseId}>
+                      <tr key={`${finding.clauseId}-${finding.sourcePeer ?? 'peer'}`}>
                         <td className="mono">{finding.clauseId}</td>
-                        <td>{finding.framework}</td>
+                        <td className="mono">{finding.sourcePeer ?? finding.framework}</td>
                         <td className="clause-pass">{finding.status}</td>
                         <td>{finding.evidence}</td>
                       </tr>
@@ -146,46 +182,53 @@ export function ExecutionReceiptStage({
             )}
           </div>
 
-          {outcome.receipt && (
+          {activeReceipt && (
             <aside className="panel-block receipt-panel" aria-labelledby="receipt-heading" data-testid="verifiable-receipt">
               <div className="panel-bar">
                 <h2 id="receipt-heading" className="panel-heading">
                   Verifiable execution receipt
                 </h2>
-                <span className="mono">{outcome.receipt.verdictId}</span>
+                <span className="mono" data-testid="receipt-verdict-id">
+                  {activeReceipt.verdictId}
+                </span>
               </div>
 
               <div className="receipt-body">
                 <div className="digest-box">
                   <div className="digest-label">Canonical SHA-256 fingerprint</div>
                   <div className="mono tabular" data-testid="receipt-sha256">
-                    {outcome.receipt.canonicalSha256}
+                    {activeReceipt.canonicalSha256}
                   </div>
                 </div>
 
                 <dl className="receipt-kv tabular">
-                  <dt>Consent decision</dt>
-                  <dd className="mono">{outcome.receipt.consentDecision}</dd>
-                  <dt>Peer origin</dt>
-                  <dd className="mono">{outcome.receipt.peerOrigin}</dd>
+                  <dt>Federated peers</dt>
+                  <dd className="mono">
+                    {activeReceipt.federatedPeerCount} peer{activeReceipt.federatedPeerCount === 1 ? '' : 's'} · depth{' '}
+                    {activeReceipt.budget.depth}
+                  </dd>
+                  <dt>Peer chain</dt>
+                  <dd className="mono">{activeReceipt.peerOrigin}</dd>
                   <dt>Active router</dt>
-                  <dd className="mono">{outcome.receipt.routerUsed}</dd>
-                  <dt>Peer router ignored</dt>
-                  <dd className="mono">{outcome.receipt.peerRouterIgnored}</dd>
+                  <dd className="mono">{activeReceipt.routerUsed}</dd>
+                  <dt>Peer routers ignored</dt>
+                  <dd className="mono">{activeReceipt.peerRouterIgnored}</dd>
                   <dt>BYOK key isolated</dt>
-                  <dd>{outcome.receipt.keyIsolationVerified ? 'Verified (Zero peer auth)' : 'Unverified'}</dd>
-                  <dt>sly_data forwarded</dt>
-                  <dd className="mono">
-                    {outcome.receipt.slyDataForwardedKeys.join(', ') || 'none'}
-                  </dd>
-                  <dt>sly_data blocked</dt>
-                  <dd className="mono">
-                    {outcome.receipt.slyDataBlockedKeys.length} keys stripped
-                  </dd>
+                  <dd>{activeReceipt.keyIsolationVerified ? 'Verified (Zero peer auth)' : 'Unverified'}</dd>
+                  {activeReceipt.hopReceipts.map((hop) => (
+                    <div key={hop.hopIndex} style={{ display: 'contents' }}>
+                      <dt>Hop {hop.hopIndex} sly_data</dt>
+                      <dd className="mono">
+                        {hop.slyDataForwardedKeys.join(', ') || 'none'} ({hop.status})
+                      </dd>
+                    </div>
+                  ))}
+                  <dt>Secrets stripped</dt>
+                  <dd className="mono">{activeReceipt.slyDataBlockedKeys.length} keys blocked</dd>
                   <dt>Budget consumed</dt>
                   <dd>
-                    {outcome.receipt.budget.stepsUsed}/{outcome.receipt.budget.maxSteps} steps ·{' '}
-                    {outcome.receipt.budget.remoteCalls}/{outcome.receipt.budget.maxRemoteCalls} remote
+                    {activeReceipt.budget.stepsUsed}/{activeReceipt.budget.maxSteps} steps ·{' '}
+                    {activeReceipt.budget.remoteCalls}/{activeReceipt.budget.maxRemoteCalls} remote
                   </dd>
                 </dl>
 
@@ -196,21 +239,35 @@ export function ExecutionReceiptStage({
                     onClick={handleVerifyDigest}
                     data-testid="verify-receipt-btn"
                   >
-                    Verify SHA-256 Digest
+                    Verify SHA-256
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-tamper"
+                    onClick={handleToggleTamper}
+                    data-testid="toggle-tamper-btn"
+                  >
+                    {tamperedActive ? 'Restore Sealed' : 'Simulate Tamper'}
                   </button>
                   <button
                     type="button"
                     className="btn"
                     onClick={onRequestExportReceipt}
+                    disabled={tamperedActive}
                     data-testid="export-receipt-btn"
                   >
-                    Export Receipt JSON
+                    Export JSON
                   </button>
                 </div>
 
-                {verifyMessage && (
-                  <div className="verify-note" role="status" data-testid="verify-receipt-status">
-                    {verifyMessage}
+                {verifyState && (
+                  <div
+                    className={`verify-note ${verifyState.kind === 'tampered' ? 'tampered' : ''}`}
+                    role="status"
+                    data-testid="verify-receipt-status"
+                    data-verify-kind={verifyState.kind}
+                  >
+                    {verifyState.text}
                   </div>
                 )}
 

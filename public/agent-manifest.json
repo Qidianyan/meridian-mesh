@@ -6,17 +6,18 @@
       "name": "meridian_research_hub",
       "front_man": "meridian_orchestrator",
       "hocon": "./meridian_research_hub.network.json",
-      "description": "Cross-origin Open Agentic Web research & compliance orchestration hub that discovers federated peers, enforces explicit visitor trust boundaries, filters private sly_data, and issues SHA-256 verifiable execution receipts.",
+      "description": "Cross-origin Open Agentic Web 3-node research, compliance, and provenance orchestration hub that discovers Veritas and Kestrel peers, enforces per-hop visitor consent and destination-scoped sly_data isolation, and seals SHA-256 verifiable execution receipts.",
       "tags": [
         "open-agentic-web",
         "mvp-0.3",
+        "multi-hop-federation",
         "trust-boundary",
         "research-compliance"
       ],
       "sample_queries": [
-        "Audit our EU AI Act Art. 50 transparency dossier with Veritas Compliance Peer and issue a verifiable receipt",
-        "Cross-check supply-chain provenance disclosures against MVP Profile 0.3 trust boundary requirements",
-        "Evaluate Open Agentic Web CORS isolation and sly_data redaction readiness for a public medical research site"
+        "Audit our EU AI Act Art. 50 transparency dossier across Veritas Compliance Peer and Kestrel Provenance Peer and issue a verifiable receipt",
+        "Cross-check supply-chain SLSA provenance and SBOM disclosures against MVP Profile 0.3 trust boundary requirements",
+        "Evaluate Open Agentic Web CORS isolation and per-destination sly_data redaction readiness for a public medical research site"
       ]
     }
   ],
@@ -30,6 +31,8 @@
   "allowed_peers": [
     "http://localhost:4174",
     "http://127.0.0.1:4174",
+    "http://localhost:4175",
+    "http://127.0.0.1:4175",
     "http://localhost:4173",
     "http://127.0.0.1:4173"
   ],
@@ -40,7 +43,7 @@
     ],
     "require_explicit_consent": true,
     "sly_data_default": "deny",
-    "note": "Contacts only allowlisted peer origins after explicit visitor approval. Visitor BYOK keys are sent exclusively to the visitor-selected LLM router and never to peer sites."
+    "note": "Contacts only allowlisted peer origins after explicit per-hop visitor approval. Visitor BYOK keys are sent exclusively to the visitor-selected LLM router and never to peer sites."
   },
   "agent_mcp": {
     "protocol": "nsdeploy-agent-mcp/v1",
@@ -69,7 +72,11 @@
     "imports": [
       {
         "reference": "veritas_compliance_peer",
-        "description": "External regulatory clause and provenance compliance peer."
+        "description": "External regulatory clause and transparency compliance peer."
+      },
+      {
+        "reference": "kestrel_provenance_peer",
+        "description": "External SLSA provenance and SBOM artifact attestation peer."
       }
     ],
     "link_updates": {

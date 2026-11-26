@@ -1,28 +1,40 @@
 /agent-manifest.json
   Access-Control-Allow-Origin: *
   Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Expose-Headers: Access-Control-Allow-Origin
   Cache-Control: no-store
 
 /*.network.json
   Access-Control-Allow-Origin: *
   Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Expose-Headers: Access-Control-Allow-Origin
   Cache-Control: no-store
 
 /links.json
   Access-Control-Allow-Origin: *
   Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Expose-Headers: Access-Control-Allow-Origin
   Cache-Control: no-store
 
 /.well-known/*
   Access-Control-Allow-Origin: *
   Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Expose-Headers: Access-Control-Allow-Origin
   Cache-Control: no-store
 
 /runtime.js
   Access-Control-Allow-Origin: *
   Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Expose-Headers: Access-Control-Allow-Origin
 
 /peers/veritas/*
   Access-Control-Allow-Origin: *
   Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Expose-Headers: Access-Control-Allow-Origin
+  Cache-Control: no-store
+
+/peers/kestrel/*
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Expose-Headers: Access-Control-Allow-Origin
   Cache-Control: no-store
