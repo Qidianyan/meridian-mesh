@@ -1,18 +1,21 @@
 # Meridian Mesh
 
-**Browser-native Open Agentic Web (MVP Profile 0.3) 3-node multi-hop compliance & provenance mesh with live spec auditing and tamper-evident SHA-256 receipts.**
+**Browser-native Open Agentic Web (MVP Profile 0.3) 3-node multi-hop compliance & provenance mesh with live federated trust-boundary architecture, Live Spec Auditor, offline receipt verifier, and tamper-evident SHA-256 proofs.**
 
 Meridian Mesh publishes **three** interoperable, static, CORS-enabled agentic sites — **Meridian Research Hub** (caller node), **Veritas Compliance Peer** (Hop 1 regulatory auditor), and **Kestrel Provenance Peer** (Hop 2 SLSA/SBOM attestor) — paired with a self-contained browser ES Module runtime (`runtime.js`) that orchestrates multi-hop agent graphs strictly inside the visitor's browser tab with zero backend required.
 
 ## Core Capabilities
 
+- **Live Architectural 3-Node Federated Trust Boundary SVG (`FederatedTopologyDiagram.tsx`):** Custom zero-dependency Warm Bauhaus inline SVG diagram (`Meridian Hub [BYOK Locked] -> Gate 1 [audit_scope, jurisdiction] -> Veritas Peer -> Gate 2 [artifact_hash, sbom_format] -> Kestrel Peer -> Local SHA-256 Receipt`) reactive to live runtime states (`idle`, `awaiting-consent`, `verified`, `partial`, `declined`, `tampered`, `error`), with dedicated horizontal desktop and vertical mobile (`390px`) layouts.
 - **3-Origin Federated Multi-Hop Mesh (MVP Profile 0.3 Tenet 1):** All three nodes publish standalone `agent-manifest.json`, Neuro SAN-compatible `.network.json` definitions (with `commondefs.replacement_strings`, `allow.to_downstream.by_destination`, `to_upstream`, and `max_steps`), `links.json`, `.well-known/nsdeploy.json`, and origin-checked read-only action bridges (`bridge/action-bridge.html`).
 - **Per-Hop Trust Boundaries & Destination-Scoped `sly_data` Firewall (Tenet 2):** Compiles a pre-validated 3-node orchestration plan before touching any peer origin. Each remote hop (`Hop 1: Veritas`, `Hop 2: Kestrel`) opens an independent native HTML `<dialog>` disclosing destination origin, exact network name, bounded request preview (`<=140` chars), caller router lock, and destination-scoped private context allowlists:
   - **Veritas Compliance Peer** receives only `audit_scope, jurisdiction` (blocks `artifact_hash, sbom_format` and all caller secrets).
   - **Kestrel Provenance Peer** receives only `artifact_hash, sbom_format` (blocks `audit_scope, jurisdiction` and all caller secrets).
-  - Declining Hop 1 sends 0 requests to either peer (`DECLINED_FAIL_CLOSED`); declining Hop 2 after Hop 1 sends 0 requests to Kestrel and seals a `PARTIAL_FAIL_CLOSED` receipt.
-- **Built-In Live Spec Auditor (`Protocol & Network` Drawer):** Visitors and judges can audit any live Open Agentic Web site URL directly from the browser (`credentials: omit`, with one-click shortcuts for Meridian Hub, Veritas Peer, and Kestrel Peer) across 8 real-time MVP Profile 0.3 checks (manifest fetch & SHA-256, CORS headers, manifest schema, Neuro SAN graph & `commondefs`, `links.json`, `sly_data` wildcard guard, BYOK router disclosure, and `.well-known` + bridge reachability) with remediation hints.
-- **Cryptographic Tamper Check & Web Crypto SHA-256 Receipts:** Seals caller + multi-hop peer artifact digests, per-hop consent choices, ignored peer routers, destination-scoped `sly_data` keys, multi-hop budget counters (`steps`, `remoteCalls: 2/3`, `depth: 2`), and grounded findings into a canonical JSON receipt. Includes **Verify SHA-256**, **Simulate Tamper / Restore Sealed** (1-character mutation immediately flags a Web Crypto digest mismatch and locks export), and an irreversible-action confirmation `<dialog>` for JSON export.
+  - Declining Hop 1 sends 0 requests to either peer (`DECLINED_FAIL_CLOSED`); declining Hop 2 sends 0 requests to Kestrel and seals a `PARTIAL_FAIL_CLOSED` receipt.
+- **Built-In Live Spec Auditor & Offline Receipt Verifier (`Protocol & Network` Drawer):**
+  - **Spec Auditor:** Audits any live Open Agentic Web site URL directly from the browser (`credentials: omit`, with one-click buttons for all 3 nodes) across 8 real-time MVP Profile 0.3 checks with remediation hints.
+  - **Verify Receipt:** Third-party auditors can paste any exported JSON receipt (or click `Load Current Receipt` / `Load Tampered Sample`) to independently recompute canonical Web Crypto `SHA-256` digests offline with zero server calls.
+- **Cryptographic Tamper Check & One-Click Compliance Reports:** Seals caller + multi-hop peer digests, per-hop consent, ignored peer routers, destination-scoped `sly_data` keys, multi-hop budgets (`7/12 steps · 2/3 remote · depth 2`), and 7 grounded findings into a canonical Web Crypto `SHA-256` receipt. Supports **Verify SHA-256**, **Simulate Tamper / Restore Sealed** (live-updating both receipt and SVG topology), **Export JSON** (irreversible `<dialog>` gate), and **Export Audit (`.md`)** (human-readable compliance & provenance report).
 - **Pluggable Inference & Zero-Key Sandbox (Tenet 3):** Runs end-to-end immediately with zero API key via the Deterministic Protocol Sandbox and supports Bring-Your-Own-Key (BYOK) via **Mozilla Otari** (auto-detecting US `otk_` and EU `otk_v1_eu_` gateways with explicit `max_tokens`) or any OpenAI-compatible router. Peer manifests can never override the caller's router or receive visitor keys.
 
 ## Public Protocol Artifacts (`dist/` & `public/`)
@@ -59,7 +62,7 @@ Then open:
 ### Verification Commands
 
 ```bash
-# TypeScript strict check + 35 Vitest & Playwright 3-origin cross-origin browser tests + static build
+# TypeScript strict check + 45 Vitest & Playwright 3-origin cross-origin browser tests + static build
 npm run typecheck && npm test && npm run build
 
 # Official Open Agentic Web check_partner.mjs validation across ALL 3 nodes over CORS (0 errors)

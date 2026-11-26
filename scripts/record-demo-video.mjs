@@ -29,7 +29,7 @@ async function startWithPreferredPort(dir, host, preferredPort) {
   }
 }
 
-async function smoothScrollTo(page, targetY, durationMs = 1100) {
+async function smoothScrollTo(page, targetY, durationMs = 1000) {
   await page.evaluate(
     ({ y, ms }) =>
       new Promise((resolve) => {
@@ -77,96 +77,113 @@ try {
   const page = await context.newPage();
   const targetUrl = `${hubServer.origin}/?peer=${encodeURIComponent(veritasUrl)}&kestrel=${encodeURIComponent(kestrelUrl)}`;
 
-  // Scene 1 (0:00 - 0:12): Opening overview — 3-node static mesh & zero pre-consent peer contact
+  // Scene 1 (0:00 - 0:11): Overview + architectural 3-node SVG topology visible right below proposal
   await page.goto(targetUrl, { waitUntil: 'networkidle' });
-  await page.waitForSelector('[data-testid="orchestration-proposal"]');
-  await page.waitForTimeout(4500);
-
-  // Hover across the 2-hop proposal cards to draw judge attention cleanly
-  await page.locator('[data-testid="proposal-hop-1"]').hover();
-  await page.waitForTimeout(3000);
-  await page.locator('[data-testid="proposal-hop-2"]').hover();
-  await page.waitForTimeout(3500);
-
-  // Scene 2 (0:12 - 0:26): Hop 1 Trust Boundary Consent (Veritas Compliance Peer)
-  await page.locator('[data-testid="review-and-run-btn"]').hover();
-  await page.waitForTimeout(900);
-  await page.click('[data-testid="review-and-run-btn"]');
-  await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="1"]');
-  await page.waitForTimeout(7500);
-
-  // Approve Hop 1 -> Browser executes real cross-origin CORS GET to Veritas
-  await page.locator('[data-testid="consent-allow-once-btn"]').hover();
-  await page.waitForTimeout(900);
-  await page.click('[data-testid="consent-allow-once-btn"]');
-
-  // Scene 3 (0:26 - 0:40): Hop 2 Trust Boundary Consent (Kestrel Provenance Peer + differentiated sly_data)
-  await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="2"]');
-  await page.waitForTimeout(8000);
-
-  await page.locator('[data-testid="consent-allow-once-btn"]').hover();
-  await page.waitForTimeout(900);
-  await page.click('[data-testid="consent-allow-once-btn"]');
-  await page.waitForSelector('[data-outcome-status="verified"]');
-  await page.waitForTimeout(2000);
-
-  // Scene 4 (0:40 - 0:54): Live 3-Node Browser Execution Trace & Findings Table
-  const outcomeTop = await page.evaluate(() => {
-    const el = document.querySelector('[data-testid="execution-outcome"]');
-    return el ? el.getBoundingClientRect().top + window.scrollY - 12 : 420;
-  });
-  await smoothScrollTo(page, outcomeTop, 1100);
-  await page.waitForTimeout(4500);
-
-  // Scroll slightly down to showcase Hop 1 + Hop 2 specialist steps & 7-clause findings table
-  await smoothScrollTo(page, outcomeTop + 260, 1200);
-  await page.waitForTimeout(4500);
-
-  // Scene 5 (0:54 - 1:10): Cryptographic SHA-256 Receipt Verification + Live Tamper Check + Restore
-  await page.locator('[data-testid="verify-receipt-btn"]').hover();
-  await page.waitForTimeout(700);
-  await page.click('[data-testid="verify-receipt-btn"]');
+  await page.waitForSelector('[data-testid="federated-topology-stage"]');
   await page.waitForTimeout(3800);
 
-  await page.locator('[data-testid="toggle-tamper-btn"]').hover();
-  await page.waitForTimeout(700);
-  await page.click('[data-testid="toggle-tamper-btn"]');
-  await page.waitForTimeout(5200);
-
-  await page.locator('[data-testid="toggle-tamper-btn"]').hover();
-  await page.waitForTimeout(700);
-  await page.click('[data-testid="toggle-tamper-btn"]');
-  await page.waitForTimeout(3600);
-
-  // Scene 6 (1:10 - 1:29): Protocol & Network Drawer -> 3-Node Topology -> Live Spec Auditor -> Network & CORS
-  await page.locator('[data-testid="open-protocol-drawer"]').hover();
-  await page.waitForTimeout(700);
-  await page.click('[data-testid="open-protocol-drawer"]');
-  await page.waitForSelector('[data-testid="protocol-drawer"]');
+  await smoothScrollTo(page, 210, 900);
   await page.waitForTimeout(4200);
+  await smoothScrollTo(page, 0, 700);
+  await page.waitForTimeout(1000);
 
-  await page.click('[data-testid="tab-spec-auditor"]');
-  await page.waitForTimeout(1600);
-  await page.click('[data-testid="audit-quick-kestrel"]');
-  await page.waitForSelector('[data-testid="spec-audit-report"][data-overall-status="PASS"]');
+  // Scene 2 (0:11 - 0:21): Hop 1 Trust Boundary Consent (Veritas Compliance Peer)
+  await page.locator('[data-testid="review-and-run-btn"]').hover();
+  await page.waitForTimeout(700);
+  await page.click('[data-testid="review-and-run-btn"]');
+  await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="1"]');
+  await page.waitForTimeout(7200);
+
+  await page.locator('[data-testid="consent-allow-once-btn"]').hover();
+  await page.waitForTimeout(700);
+  await page.click('[data-testid="consent-allow-once-btn"]');
+
+  // Scene 3 (0:21 - 0:30): Hop 2 Trust Boundary Consent (Kestrel Provenance Peer + differentiated sly_data)
+  await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="2"]');
+  await page.waitForTimeout(7500);
+
+  await page.locator('[data-testid="consent-allow-once-btn"]').hover();
+  await page.waitForTimeout(700);
+  await page.click('[data-testid="consent-allow-once-btn"]');
+  await page.waitForSelector('[data-outcome-status="verified"]');
+  await page.waitForTimeout(1400);
+
+  // Scene 4 (0:30 - 0:46): Live 3-Node SVG Topology (Verified) + Trace + Crisp Veritas/Kestrel Findings Table
+  const topoTop = await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="federated-topology-stage"]');
+    return el ? el.getBoundingClientRect().top + window.scrollY - 68 : 680;
+  });
+  await smoothScrollTo(page, topoTop, 1000);
   await page.waitForTimeout(5500);
 
-  await page.click('[data-testid="tab-network-log"]');
-  await page.waitForTimeout(4800);
-  await page.click('[data-testid="close-protocol-drawer"]');
-  await page.waitForTimeout(1200);
+  // Scroll cleanly to Kestrel steps + clean non-wrapping Findings Table
+  const tableScroll = await page.evaluate(() => {
+    const table = document.querySelector('[data-testid="findings-table"]');
+    return table ? table.getBoundingClientRect().top + window.scrollY - 420 : 1280;
+  });
+  await smoothScrollTo(page, tableScroll, 1100);
+  await page.waitForTimeout(5500);
 
-  // Scene 7 (1:29 - 1:36): Fail-Closed Conformance Probe & Closing Hold
+  // Scene 5 (0:46 - 1:02): Verify SHA-256 + Live Tamper Check + Restore + Markdown Audit Export
+  await page.locator('[data-testid="verify-receipt-btn"]').hover();
+  await page.waitForTimeout(600);
+  await page.click('[data-testid="verify-receipt-btn"]');
+  await page.waitForTimeout(3200);
+
+  await page.locator('[data-testid="toggle-tamper-btn"]').hover();
+  await page.waitForTimeout(600);
+  await page.click('[data-testid="toggle-tamper-btn"]');
+  await page.waitForTimeout(4800);
+
+  await page.locator('[data-testid="toggle-tamper-btn"]').hover();
+  await page.waitForTimeout(600);
+  await page.click('[data-testid="toggle-tamper-btn"]');
+  await page.waitForTimeout(2400);
+
+  await page.locator('[data-testid="export-audit-md-btn"]').hover();
+  await page.waitForTimeout(600);
+  await page.click('[data-testid="export-audit-md-btn"]');
+  await page.waitForTimeout(2600);
+
+  // Scene 6 (1:02 - 1:26): Protocol Drawer -> Live Spec Auditor (8/8 PASS) -> Offline Verify Receipt (VERIFIED + TAMPERED) -> Network & CORS
+  await page.locator('[data-testid="open-protocol-drawer"]').hover();
+  await page.waitForTimeout(600);
+  await page.click('[data-testid="open-protocol-drawer"]');
+  await page.waitForSelector('[data-testid="protocol-drawer"]');
+  await page.waitForTimeout(1800);
+
+  await page.click('[data-testid="tab-spec-auditor"]');
+  await page.waitForTimeout(1000);
+  await page.click('[data-testid="audit-quick-kestrel"]');
+  await page.waitForSelector('[data-testid="spec-audit-report"][data-overall-status="PASS"]');
+  await page.waitForTimeout(4800);
+
+  await page.click('[data-testid="tab-verify-receipt"]');
+  await page.waitForTimeout(1000);
+  await page.click('[data-testid="load-current-receipt-btn"]');
+  await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="VERIFIED"]');
+  await page.waitForTimeout(4200);
+
+  await page.click('[data-testid="load-tampered-sample-btn"]');
+  await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="TAMPERED"]');
+  await page.waitForTimeout(4000);
+
+  await page.click('[data-testid="tab-network-log"]');
+  await page.waitForTimeout(3500);
+  await page.click('[data-testid="close-protocol-drawer"]');
+  await page.waitForTimeout(900);
+
+  // Scene 7 (1:26 - 1:34): Fail-Closed Conformance Probes & Closing Hold
   const probesTop = await page.evaluate(() => {
     const el = document.querySelector('.probes-section');
-    return el ? el.getBoundingClientRect().top + window.scrollY - 24 : 900;
+    return el ? el.getBoundingClientRect().top + window.scrollY - 68 : 1600;
   });
-  await smoothScrollTo(page, probesTop, 1000);
-  await page.waitForTimeout(1000);
+  await smoothScrollTo(page, probesTop, 900);
+  await page.waitForTimeout(800);
   await page.click('[data-testid="run-probe-denied-origin"]');
-  await page.waitForTimeout(1400);
+  await page.waitForTimeout(1300);
   await page.click('[data-testid="run-probe-composition-cycle"]');
-  await page.waitForTimeout(3600);
+  await page.waitForTimeout(3400);
 
   const video = page.video();
   await page.close();

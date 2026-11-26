@@ -235,10 +235,127 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
     const textareaBox = await page.locator('[data-testid="intent-input"]').boundingBox();
     expect(textareaBox).not.toBeNull();
     expect(textareaBox!.height).toBeGreaterThanOrEqual(52);
+    expect(await page.locator('[data-testid="federated-topology-svg-mobile"]').isVisible()).toBe(true);
+    expect(await page.locator('[data-testid="federated-topology-svg-desktop"]').isVisible()).toBe(false);
 
     await page.click('[data-testid="run-probe-malformed-network"]');
     expect(await page.textContent('[data-testid="probe-result-malformed-network"]')).toContain('PASS');
 
     await page.close();
   }, 20_000);
+
+  it('transitions live SVG topology across idle -> consent -> verified -> tampered, enforces single-line Peer cells, and exports Markdown audit report', async () => {
+    const veritasUrl = `${veritasServer.origin}/veritas_compliance_peer`;
+    const kestrelUrl = `${kestrelServer.origin}/kestrel_provenance_peer`;
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+
+    await page.goto(
+      `${hubOrigin}/?peer=${encodeURIComponent(veritasUrl)}&kestrel=${encodeURIComponent(kestrelUrl)}`,
+      { waitUntil: 'networkidle' }
+    );
+    await page.waitForSelector('[data-testid="federated-topology-stage"][data-topology-status="idle"]');
+    expect(await page.locator('[data-testid="federated-topology-svg-desktop"]').isVisible()).toBe(true);
+    expect(await page.locator('[data-testid="federated-topology-svg-mobile"]').isVisible()).toBe(false);
+
+    // Open Hop 1 -> topology reflects awaiting-consent on Hop 1
+    await page.click('[data-testid="review-and-run-btn"]');
+    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="1"]');
+    expect(await page.getAttribute('[data-testid="federated-topology-stage"]', 'data-topology-status')).toBe(
+      'awaiting-consent'
+    );
+    expect(await page.getAttribute('[data-testid="federated-topology-stage"]', 'data-active-hop')).toBe('1');
+    await page.click('[data-testid="consent-allow-once-btn"]');
+
+    // Hop 2 -> topology reflects awaiting-consent on Hop 2
+    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="2"]');
+    expect(await page.getAttribute('[data-testid="federated-topology-stage"]', 'data-active-hop')).toBe('2');
+    await page.click('[data-testid="consent-allow-once-btn"]');
+
+    await page.waitForSelector('[data-testid="federated-topology-stage"][data-topology-status="verified"]');
+
+    // Regression check: Peer column renders short Veritas/Kestrel on exactly 1 line with full network in title
+    const peerCells = await page.locator('[data-testid="finding-peer-cell"]').evaluateAll((els) =>
+      els.map((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return {
+          text: (el.textContent || '').trim(),
+          title: el.getAttribute('title') || '',
+          lineCount: range.getClientRects().length,
+          whiteSpace: getComputedStyle(el).whiteSpace,
+        };
+      })
+    );
+    expect(peerCells.length).toBeGreaterThanOrEqual(6);
+    for (const cell of peerCells) {
+      expect(['Veritas', 'Kestrel']).toContain(cell.text);
+      expect(cell.title).toMatch(/(veritas_compliance_peer|kestrel_provenance_peer)/);
+      expect(cell.whiteSpace).toBe('nowrap');
+      expect(cell.lineCount).toBe(1);
+    }
+
+    // Export Markdown audit report cleanly
+    await page.click('[data-testid="export-audit-md-btn"]');
+    expect(await page.textContent('[data-testid="export-receipt-status"]')).toContain(
+      'Exported Markdown audit report'
+    );
+
+    // Tamper simulation flips topology live to tampered and disables Markdown export
+    await page.click('[data-testid="toggle-tamper-btn"]');
+    expect(await page.getAttribute('[data-testid="federated-topology-stage"]', 'data-topology-status')).toBe(
+      'tampered'
+    );
+    expect(await page.isDisabled('[data-testid="export-audit-md-btn"]')).toBe(true);
+
+    // Restoring sealed returns topology to verified
+    await page.click('[data-testid="toggle-tamper-btn"]');
+    expect(await page.getAttribute('[data-testid="federated-topology-stage"]', 'data-topology-status')).toBe(
+      'verified'
+    );
+    expect(await page.isDisabled('[data-testid="export-audit-md-btn"]')).toBe(false);
+
+    await page.close();
+  }, 25_000);
+
+  it('verifies imported receipt JSON offline inside Protocol Drawer (VERIFIED, TAMPERED, INVALID_JSON)', async () => {
+    const veritasUrl = `${veritasServer.origin}/veritas_compliance_peer`;
+    const kestrelUrl = `${kestrelServer.origin}/kestrel_provenance_peer`;
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+
+    await page.goto(
+      `${hubOrigin}/?peer=${encodeURIComponent(veritasUrl)}&kestrel=${encodeURIComponent(kestrelUrl)}`,
+      { waitUntil: 'networkidle' }
+    );
+    await page.waitForSelector('[data-testid="orchestration-proposal"]');
+
+    // Run 2 hops first so a live sealed receipt exists
+    await page.click('[data-testid="review-and-run-btn"]');
+    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="1"]');
+    await page.click('[data-testid="consent-allow-once-btn"]');
+    await page.waitForSelector('dialog[open][data-testid="trust-consent-dialog"][data-hop-index="2"]');
+    await page.click('[data-testid="consent-allow-once-btn"]');
+    await page.waitForSelector('[data-outcome-status="verified"]');
+
+    // Open Protocol Drawer -> Verify Receipt tab
+    await page.click('[data-testid="open-protocol-drawer"]');
+    await page.waitForSelector('[data-testid="protocol-drawer"]');
+    await page.click('[data-testid="tab-verify-receipt"]');
+
+    // 1. Load Current Receipt -> VERIFIED
+    await page.click('[data-testid="load-current-receipt-btn"]');
+    await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="VERIFIED"]');
+    expect(await page.textContent('[data-testid="offline-verify-result"]')).toContain('Zero tampering detected');
+
+    // 2. Load Tampered Sample -> TAMPERED
+    await page.click('[data-testid="load-tampered-sample-btn"]');
+    await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="TAMPERED"]');
+    expect(await page.textContent('[data-testid="offline-verify-result"]')).toContain('Tamper detected');
+
+    // 3. Malformed JSON -> INVALID_JSON
+    await page.fill('[data-testid="verify-receipt-json-input"]', '{broken-json');
+    await page.click('[data-testid="run-offline-verify-btn"]');
+    await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="INVALID_JSON"]');
+
+    await page.close();
+  }, 25_000);
 });

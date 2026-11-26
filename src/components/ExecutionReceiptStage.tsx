@@ -7,7 +7,31 @@ interface ExecutionReceiptStageProps {
   probes: Record<string, ConformanceProbeResult>;
   onRunProbe: (kind: 'denied-origin' | 'malformed-network' | 'composition-cycle' | 'budget-overflow') => void;
   onRequestExportReceipt: () => void;
+  onExportMarkdownAudit: () => void;
+  onTamperStateChange?: (tampered: boolean) => void;
   exportStatusMessage: string | null;
+}
+
+export function formatPeerBadge(
+  sourcePeer?: string,
+  framework?: string
+): { shortLabel: string; fullTitle: string } {
+  const raw = (sourcePeer || framework || 'Peer').trim();
+  const lower = raw.toLowerCase();
+  if (lower.includes('veritas')) {
+    return { shortLabel: 'Veritas', fullTitle: raw };
+  }
+  if (lower.includes('kestrel')) {
+    return { shortLabel: 'Kestrel', fullTitle: raw };
+  }
+  if (lower.includes('meridian')) {
+    return { shortLabel: 'Meridian', fullTitle: raw };
+  }
+  const token = raw
+    .replace(/_(compliance_peer|provenance_peer|research_hub|peer|network)$/i, '')
+    .split(/[_\s-]+/)[0];
+  const shortLabel = token ? token.charAt(0).toUpperCase() + token.slice(1) : 'Peer';
+  return { shortLabel, fullTitle: raw };
 }
 
 const PROBE_CARDS: Array<{
@@ -52,6 +76,8 @@ export function ExecutionReceiptStage({
   probes,
   onRunProbe,
   onRequestExportReceipt,
+  onExportMarkdownAudit,
+  onTamperStateChange,
   exportStatusMessage,
 }: ExecutionReceiptStageProps) {
   const [tamperedActive, setTamperedActive] = useState(false);
@@ -60,7 +86,8 @@ export function ExecutionReceiptStage({
   useEffect(() => {
     setTamperedActive(false);
     setVerifyState(null);
-  }, [outcome?.receipt?.receiptId]);
+    onTamperStateChange?.(false);
+  }, [outcome?.receipt?.receiptId, onTamperStateChange]);
 
   const activeReceipt = outcome?.receipt
     ? tamperedActive
@@ -89,6 +116,7 @@ export function ExecutionReceiptStage({
     if (!tamperedActive) {
       const tampered = createTamperedReceiptCopy(outcome.receipt);
       setTamperedActive(true);
+      onTamperStateChange?.(true);
       const check = await verifyReceiptIntegrity(tampered);
       setVerifyState({
         kind: 'tampered',
@@ -96,6 +124,7 @@ export function ExecutionReceiptStage({
       });
     } else {
       setTamperedActive(false);
+      onTamperStateChange?.(false);
       const check = await verifyReceiptIntegrity(outcome.receipt);
       setVerifyState({
         kind: 'ok',
@@ -158,24 +187,29 @@ export function ExecutionReceiptStage({
 
             {outcome.findings.length > 0 && (
               <div className="findings-table-wrap">
-                <table className="data-table">
+                <table className="data-table findings-table" data-testid="findings-table">
                   <thead>
                     <tr>
-                      <th>Clause</th>
-                      <th>Peer</th>
-                      <th>Status</th>
+                      <th className="col-clause">Clause</th>
+                      <th className="col-peer">Peer</th>
+                      <th className="col-status">Status</th>
                       <th>Grounded evidence</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {outcome.findings.map((finding) => (
-                      <tr key={`${finding.clauseId}-${finding.sourcePeer ?? 'peer'}`}>
-                        <td className="mono">{finding.clauseId}</td>
-                        <td className="mono">{finding.sourcePeer ?? finding.framework}</td>
-                        <td className="clause-pass">{finding.status}</td>
-                        <td>{finding.evidence}</td>
-                      </tr>
-                    ))}
+                    {outcome.findings.map((finding) => {
+                      const peerBadge = formatPeerBadge(finding.sourcePeer, finding.framework);
+                      return (
+                        <tr key={`${finding.clauseId}-${finding.sourcePeer ?? 'peer'}`}>
+                          <td className="mono col-clause">{finding.clauseId}</td>
+                          <td className="peer-cell" title={peerBadge.fullTitle} data-testid="finding-peer-cell">
+                            {peerBadge.shortLabel}
+                          </td>
+                          <td className="clause-pass">{finding.status}</td>
+                          <td>{finding.evidence}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -232,7 +266,7 @@ export function ExecutionReceiptStage({
                   </dd>
                 </dl>
 
-                <div className="receipt-actions">
+                <div className="receipt-actions-grid">
                   <button
                     type="button"
                     className="btn btn-sage"
@@ -257,6 +291,15 @@ export function ExecutionReceiptStage({
                     data-testid="export-receipt-btn"
                   >
                     Export JSON
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={onExportMarkdownAudit}
+                    disabled={tamperedActive}
+                    data-testid="export-audit-md-btn"
+                  >
+                    Export Audit (.md)
                   </button>
                 </div>
 

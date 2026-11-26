@@ -866,7 +866,7 @@ a {
 
 .data-table th,
 .data-table td {
-  padding: 12px 16px;
+  padding: 12px 12px;
   text-align: left;
   border-bottom: 1px solid var(--border-grid);
   vertical-align: top;
@@ -882,8 +882,17 @@ a {
   border-bottom: 0;
 }
 
-.data-table td:first-child {
+.data-table td:first-child,
+.col-clause,
+.col-peer,
+.col-status,
+.peer-cell {
   white-space: nowrap;
+}
+
+.peer-cell {
+  font-weight: 600;
+  color: var(--ink-primary);
 }
 
 .clause-pass {
@@ -947,6 +956,65 @@ a {
 
 .receipt-actions .btn {
   padding: 0 12px;
+}
+
+.receipt-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-grid);
+}
+
+.receipt-actions-grid .btn {
+  width: 100%;
+  padding: 0 12px;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.topology-stage {
+  border-top: 3px solid var(--border-strong);
+}
+
+.topology-canvas-body {
+  padding: 12px 16px;
+  background-color: var(--bg-canvas);
+}
+
+.topology-svg.topology-svg-desktop {
+  display: block;
+}
+
+.topology-svg.topology-svg-mobile {
+  display: none;
+}
+
+.status-mark.idle {
+  background-color: var(--bg-surface);
+  border-color: var(--border-field);
+  color: var(--ink-primary);
+}
+
+.verify-textarea {
+  min-height: 160px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.offline-verify-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.offline-verify-msg {
+  margin: 0;
+}
+
+.offline-digest-kv {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-grid);
 }
 
 .verify-note {
@@ -1388,6 +1456,18 @@ dialog.meridian-dialog::backdrop {
 }
 
 @media (max-width: 640px) {
+  .topology-svg.topology-svg-desktop {
+    display: none;
+  }
+
+  .topology-svg.topology-svg-mobile {
+    display: block;
+  }
+
+  .receipt-actions-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .top-bar-inner {
     padding: 8px 16px;
     min-height: 56px;

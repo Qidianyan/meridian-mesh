@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExecutionReceiptStage } from './components/ExecutionReceiptStage';
+import {
+  FederatedTopologyDiagram,
+  type TopologyRuntimeStatus,
+} from './components/FederatedTopologyDiagram';
 import { InferenceDrawer } from './components/InferenceDrawer';
 import { INTENT_PRESETS, IntentProposalStage } from './components/IntentProposalStage';
 import { ProtocolDrawer } from './components/ProtocolDrawer';
@@ -12,6 +16,7 @@ import {
   resolveEffectiveRouter,
   saveInferenceProfile,
 } from './runtime/inference';
+import { formatAuditReportMarkdown } from './runtime/receipt';
 import type {
   ConformanceProbeResult,
   ConsentDecision,
@@ -66,6 +71,7 @@ export function App() {
   const [consentRequest, setConsentRequest] = useState<TrustBoundaryConsentRequest | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [outcome, setOutcome] = useState<ExecutionOutcome | null>(null);
+  const [receiptTampered, setReceiptTampered] = useState(false);
   const [networkLogs, setNetworkLogs] = useState<NetworkLogEntry[]>([]);
   const [probes, setProbes] = useState<Record<string, ConformanceProbeResult>>({});
   const [protocolDrawerOpen, setProtocolDrawerOpen] = useState(false);
@@ -160,6 +166,7 @@ export function App() {
     inFlightRef.current = true;
     const engine = engineRef.current!;
     setIsRunning(true);
+    setReceiptTampered(false);
     setExportStatusMessage(null);
     try {
       const result = await engine.executeMultiHopProposal(
@@ -196,22 +203,38 @@ export function App() {
     setProbes((prev) => ({ ...prev, [kind]: result }));
   };
 
-  const handleConfirmExportReceipt = () => {
-    setPendingExportReceiptId(null);
-    if (!outcome?.receipt) return;
-    const blob = new Blob([JSON.stringify(outcome.receipt, null, 2)], {
-      type: 'application/json',
-    });
+  const triggerBrowserDownload = (content: string, filename: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${outcome.receipt.receiptId}.json`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleConfirmExportReceipt = () => {
+    setPendingExportReceiptId(null);
+    if (!outcome?.receipt) return;
+    triggerBrowserDownload(
+      JSON.stringify(outcome.receipt, null, 2),
+      `${outcome.receipt.receiptId}.json`,
+      'application/json'
+    );
     setExportStatusMessage(
       `Exported verifiable receipt ${outcome.receipt.receiptId}.json after visitor confirmation.`
+    );
+  };
+
+  const handleExportMarkdownAudit = () => {
+    if (!outcome?.receipt || receiptTampered) return;
+    const markdown = formatAuditReportMarkdown(outcome.receipt);
+    const filename = `${outcome.receipt.receiptId}-audit-report.md`;
+    triggerBrowserDownload(markdown, filename, 'text/markdown;charset=utf-8');
+    setExportStatusMessage(
+      `Exported Markdown audit report ${filename} with ${outcome.receipt.findings.length} grounded findings and SHA-256 fingerprint.`
     );
   };
 
@@ -229,6 +252,57 @@ export function App() {
 
   const veritasQuickUrl = proposal?.hops[0]?.peerNetworkUrl ?? './peers/veritas/veritas_compliance_peer';
   const kestrelQuickUrl = proposal?.hops[1]?.peerNetworkUrl ?? './peers/kestrel/kestrel_provenance_peer';
+
+  const topologyStatus: TopologyRuntimeStatus = useMemo(() => {
+    if (consentRequest) return 'awaiting-consent';
+    if (isRunning) return 'running';
+    if (receiptTampered) return 'tampered';
+    if (!outcome) return 'idle';
+    return outcome.status;
+  }, [consentRequest, isRunning, outcome, receiptTampered]);
+
+  const hop1Status = useMemo(() => {
+    if (consentRequest?.hopIndex === 1) return 'prompting' as const;
+    if (consentRequest?.hopIndex === 2) return 'verified' as const;
+    const h1 = outcome?.receipt?.hopReceipts.find((h) => h.hopIndex === 1);
+    if (h1) return h1.status;
+    if (outcome?.status === 'error') return 'error' as const;
+    return 'pending' as const;
+  }, [consentRequest, outcome]);
+
+  const hop2Status = useMemo(() => {
+    if (consentRequest?.hopIndex === 2) return 'prompting' as const;
+    const h2 = outcome?.receipt?.hopReceipts.find((h) => h.hopIndex === 2);
+    if (h2) return h2.status;
+    if (outcome?.status === 'partial' && outcome.errorMessage) return 'error' as const;
+    return 'pending' as const;
+  }, [consentRequest, outcome]);
+
+  const topologyProps = useMemo(
+    () => ({
+      status: topologyStatus,
+      activeHop: consentRequest?.hopIndex ?? null,
+      callerOrigin: callerNode?.origin ?? 'local-origin',
+      veritasOrigin: proposal?.hops[0]?.peerOrigin ?? 'co-hosted',
+      kestrelOrigin: proposal?.hops[1]?.peerOrigin ?? 'co-hosted',
+      veritasKeys: proposal?.hops[0]?.slyDataAudit.allowedKeys ?? ['audit_scope', 'jurisdiction'],
+      kestrelKeys: proposal?.hops[1]?.slyDataAudit.allowedKeys ?? ['artifact_hash', 'sbom_format'],
+      activeRouterLabel: effectiveRouter.activeRouterLabel,
+      receiptDigest: outcome?.receipt?.canonicalSha256 ?? null,
+      hop1Status,
+      hop2Status,
+    }),
+    [
+      callerNode?.origin,
+      consentRequest?.hopIndex,
+      effectiveRouter.activeRouterLabel,
+      hop1Status,
+      hop2Status,
+      outcome?.receipt?.canonicalSha256,
+      proposal?.hops,
+      topologyStatus,
+    ]
+  );
 
   return (
     <>
@@ -265,6 +339,8 @@ export function App() {
           }}
         />
 
+        <FederatedTopologyDiagram {...topologyProps} variant="workbench" />
+
         <ExecutionReceiptStage
           outcome={outcome}
           probes={probes}
@@ -274,6 +350,8 @@ export function App() {
               setPendingExportReceiptId(outcome.receipt.receiptId);
             }
           }}
+          onExportMarkdownAudit={handleExportMarkdownAudit}
+          onTamperStateChange={setReceiptTampered}
           exportStatusMessage={exportStatusMessage}
         />
       </main>
@@ -304,7 +382,8 @@ export function App() {
         callerNode={callerNode}
         peerArtifacts={outcome?.peerArtifacts ?? []}
         networkLogs={networkLogs}
-        activeRouterLabel={effectiveRouter.activeRouterLabel}
+        currentReceipt={outcome?.receipt ?? null}
+        topologyProps={topologyProps}
         veritasQuickUrl={veritasQuickUrl}
         kestrelQuickUrl={kestrelQuickUrl}
         onAuditLiveSite={(url) => engineRef.current!.auditLiveSite(url)}

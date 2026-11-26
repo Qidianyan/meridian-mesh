@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { formatPeerBadge } from '../src/components/ExecutionReceiptStage';
+import { FederatedTopologyDiagram } from '../src/components/FederatedTopologyDiagram';
 import { ExecutionBudget, ExecutionBudgetError } from '../src/runtime/budget';
 import { DEMO_PRIVATE_CONTEXT, MeridianMeshEngine } from '../src/runtime/engine';
 import {
@@ -12,9 +16,12 @@ import {
   saveInferenceProfile,
 } from '../src/runtime/inference';
 import {
+  createOfflineTamperedSampleReceipt,
   createTamperedReceiptCopy,
   createVerifiableReceipt,
+  formatAuditReportMarkdown,
   sha256Hex,
+  verifyImportedReceiptJson,
   verifyReceiptIntegrity,
 } from '../src/runtime/receipt';
 import {
@@ -931,5 +938,272 @@ describe('MVP Profile 0.3 — Published Browser Action Bridge Modules (All 3 Nod
     });
     expect(badAttest.ok).toBe(false);
     expect(badAttest.status).toBe('REJECTED');
+  });
+});
+
+describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, Peer Badges & Live SVG Topology', () => {
+  async function buildSampleSealedReceipt() {
+    const hash = await sha256Hex('meridian-v3-fixture');
+    return createVerifiableReceipt({
+      receiptId: 'rcpt-v3-001',
+      specProfile: 'worldwide-agentic-web/mvp-0.3',
+      issuedAt: '2026-11-26T16:00:00.000Z',
+      proposalId: 'prop-v3-001',
+      intent: 'Audit EU AI Act Art. 50 transparency dossier & SLSA v1.0 provenance',
+      callerNetwork: 'meridian_research_hub',
+      callerOrigin: 'http://127.0.0.1:4173',
+      peerNetwork: 'veritas_compliance_peer -> kestrel_provenance_peer',
+      peerOrigin: 'http://localhost:4174 -> http://127.0.0.1:4175',
+      federatedPeerCount: 2,
+      hopReceipts: [
+        {
+          hopIndex: 1,
+          peerLabel: 'Veritas Compliance Peer',
+          peerNetwork: 'veritas_compliance_peer',
+          peerOrigin: 'http://localhost:4174',
+          consentDecision: 'allow-once',
+          peerRouterIgnored: 'https://peer-advisory-router.veritas.invalid/api/v1',
+          peerManifestSha256: hash,
+          peerNetworkSha256: hash,
+          slyDataForwardedKeys: ['audit_scope', 'jurisdiction'],
+          slyDataBlockedKeys: ['artifact_hash', 'sbom_format', 'session_token'],
+          status: 'verified',
+        },
+        {
+          hopIndex: 2,
+          peerLabel: 'Kestrel Provenance Peer',
+          peerNetwork: 'kestrel_provenance_peer',
+          peerOrigin: 'http://127.0.0.1:4175',
+          consentDecision: 'allow-once',
+          peerRouterIgnored: 'https://peer-advisory-router.kestrel.invalid/api/v1',
+          peerManifestSha256: hash,
+          peerNetworkSha256: hash,
+          slyDataForwardedKeys: ['artifact_hash', 'sbom_format'],
+          slyDataBlockedKeys: ['audit_scope', 'jurisdiction', 'session_token'],
+          status: 'verified',
+        },
+      ],
+      consentDecision: 'allow-once',
+      routerUsed: 'browser://meridian-deterministic-sandbox',
+      modelUsed: 'deterministic-clause-verifier/0.3',
+      peerRouterIgnored: 'https://peer-advisory-router.veritas.invalid/api/v1 | https://peer-advisory-router.kestrel.invalid/api/v1',
+      keyIsolationVerified: true,
+      slyDataForwardedKeys: ['audit_scope', 'jurisdiction', 'artifact_hash', 'sbom_format'],
+      slyDataBlockedKeys: ['session_token', 'visitor_email', 'internal_budget_cap', 'byok_api_key'],
+      callerManifestSha256: hash,
+      peerManifestSha256: hash,
+      peerNetworkSha256: hash,
+      verdictId: 'MESH-55DE-9ED6',
+      verdictStatus: 'VERIFIED',
+      findings: [
+        {
+          clauseId: 'EU-AI-50.2',
+          framework: 'EU AI Act',
+          title: 'Transparency disclosure',
+          status: 'PASS',
+          sourcePeer: 'veritas_compliance_peer',
+          evidence: 'Published manifest and SHA-256 receipt verified.',
+        },
+        {
+          clauseId: 'SLSA-L2-PROVENANCE',
+          framework: 'SLSA v1.0',
+          title: 'Provenance digest',
+          status: 'PASS',
+          sourcePeer: 'kestrel_provenance_peer',
+          evidence: 'Artifact hash pinned cleanly.',
+        },
+      ],
+      budget: new ExecutionBudget().snapshot(),
+    });
+  }
+
+  it('generates a complete human-readable Markdown compliance & provenance audit report preserving full peer network IDs', async () => {
+    const receipt = await buildSampleSealedReceipt();
+    const md = formatAuditReportMarkdown(receipt);
+
+    expect(md).toContain('# Meridian Mesh Compliance & Provenance Audit Report');
+    expect(md).toContain(receipt.canonicalSha256);
+    expect(md).toContain('`veritas_compliance_peer`');
+    expect(md).toContain('`kestrel_provenance_peer`');
+    expect(md).toContain('audit_scope, jurisdiction');
+    expect(md).toContain('artifact_hash, sbom_format');
+    expect(md).toContain('peer-advisory-router.veritas.invalid');
+    expect(md).toContain('EU-AI-50.2');
+    expect(md).toContain('SLSA-L2-PROVENANCE');
+    expect(md).toContain('`session_token`');
+  });
+
+  it('formats declined/empty-findings receipts into clean Markdown without throwing or emitting undefined', async () => {
+    const receipt = await buildSampleSealedReceipt();
+    const declinedMd = formatAuditReportMarkdown({
+      ...receipt,
+      federatedPeerCount: 0,
+      hopReceipts: [],
+      findings: [],
+      verdictStatus: 'DECLINED_FAIL_CLOSED',
+    });
+
+    expect(declinedMd).toContain('DECLINED_FAIL_CLOSED');
+    expect(declinedMd).toContain('No federated peer hops were executed');
+    expect(declinedMd).toContain('No peer findings recorded');
+    expect(declinedMd).not.toContain('undefined');
+  });
+
+  it('verifies valid imported receipt JSON offline via Web Crypto SHA-256', async () => {
+    const receipt = await buildSampleSealedReceipt();
+    const result = await verifyImportedReceiptJson(JSON.stringify(receipt, null, 2));
+
+    expect(result.ok).toBe(true);
+    expect(result.status).toBe('VERIFIED');
+    expect(result.computedSha256).toBe(receipt.canonicalSha256);
+    expect(result.expectedSha256).toBe(receipt.canonicalSha256);
+    expect(result.federatedPeerCount).toBe(2);
+    expect(result.findingCount).toBe(2);
+  });
+
+  it('detects 1-character tampering across verdictId, findings, and sly_data in offline receipt verifier', async () => {
+    const receipt = await buildSampleSealedReceipt();
+
+    const tamperedVerdict = await verifyImportedReceiptJson(
+      JSON.stringify(createTamperedReceiptCopy(receipt))
+    );
+    expect(tamperedVerdict.ok).toBe(false);
+    expect(tamperedVerdict.status).toBe('TAMPERED');
+    expect(tamperedVerdict.computedSha256).not.toBe(tamperedVerdict.expectedSha256);
+
+    const tamperedFinding = await verifyImportedReceiptJson(
+      JSON.stringify({
+        ...receipt,
+        findings: [{ ...receipt.findings[0], status: 'FAIL' }, receipt.findings[1]],
+      })
+    );
+    expect(tamperedFinding.ok).toBe(false);
+    expect(tamperedFinding.status).toBe('TAMPERED');
+
+    const tamperedSly = await verifyImportedReceiptJson(
+      JSON.stringify({
+        ...receipt,
+        slyDataForwardedKeys: [...receipt.slyDataForwardedKeys, 'session_token'],
+      })
+    );
+    expect(tamperedSly.ok).toBe(false);
+    expect(tamperedSly.status).toBe('TAMPERED');
+  });
+
+  it('fails closed with INVALID_JSON and INVALID_SCHEMA on malformed offline receipt inputs', async () => {
+    const empty = await verifyImportedReceiptJson('   ');
+    expect(empty.status).toBe('INVALID_JSON');
+
+    const badJson = await verifyImportedReceiptJson('{not valid json');
+    expect(badJson.ok).toBe(false);
+    expect(badJson.status).toBe('INVALID_JSON');
+
+    const arrInput = await verifyImportedReceiptJson('[]');
+    expect(arrInput.status).toBe('INVALID_SCHEMA');
+
+    const missingFields = await verifyImportedReceiptJson(JSON.stringify({ receiptId: 'x' }));
+    expect(missingFields.status).toBe('INVALID_SCHEMA');
+    expect(missingFields.message).toContain('Missing required receipt field');
+
+    const receipt = await buildSampleSealedReceipt();
+    const badDigest = await verifyImportedReceiptJson(
+      JSON.stringify({ ...receipt, canonicalSha256: 'not-a-64-char-hex-digest' })
+    );
+    expect(badDigest.status).toBe('INVALID_SCHEMA');
+    expect(badDigest.message).toContain('64-character');
+  });
+
+  it('builds a real Web Crypto-backed offline tampered sample receipt that reliably reports TAMPERED', async () => {
+    const sample = await createOfflineTamperedSampleReceipt();
+    expect(sample.canonicalSha256).toHaveLength(64);
+    const verified = await verifyImportedReceiptJson(JSON.stringify(sample));
+    expect(verified.ok).toBe(false);
+    expect(verified.status).toBe('TAMPERED');
+  });
+
+  it('maps full peer network identifiers to compact single-word badges while preserving full titles', () => {
+    expect(formatPeerBadge('veritas_compliance_peer')).toEqual({
+      shortLabel: 'Veritas',
+      fullTitle: 'veritas_compliance_peer',
+    });
+    expect(formatPeerBadge('kestrel_provenance_peer')).toEqual({
+      shortLabel: 'Kestrel',
+      fullTitle: 'kestrel_provenance_peer',
+    });
+    expect(formatPeerBadge('meridian_research_hub')).toEqual({
+      shortLabel: 'Meridian',
+      fullTitle: 'meridian_research_hub',
+    });
+    expect(formatPeerBadge('aurora_finance_peer')).toEqual({
+      shortLabel: 'Aurora',
+      fullTitle: 'aurora_finance_peer',
+    });
+  });
+
+  it('renders live SVG 3-node federated topology across idle, awaiting-consent, verified, tampered, and error states', () => {
+    const baseProps = {
+      callerOrigin: 'http://127.0.0.1:4173',
+      veritasOrigin: 'http://localhost:4174',
+      kestrelOrigin: 'http://127.0.0.1:4175',
+      veritasKeys: ['audit_scope', 'jurisdiction'],
+      kestrelKeys: ['artifact_hash', 'sbom_format'],
+      activeRouterLabel: 'Deterministic Protocol Sandbox',
+      receiptDigest: '2529a04d30447e80345bc6d0f3d4904e9932bb574c06a904162de15811d2e494',
+    };
+
+    const idleHtml = renderToStaticMarkup(
+      createElement(FederatedTopologyDiagram, { ...baseProps, status: 'idle', receiptDigest: null })
+    );
+    expect(idleHtml).toContain('Idle · Zero Peer Contact');
+    expect(idleHtml).toContain('GATE 1 · LOCKED');
+    expect(idleHtml).toContain('audit_scope');
+    expect(idleHtml).toContain('artifact_hash');
+    expect(idleHtml).toContain('federated-topology-svg-desktop');
+    expect(idleHtml).toContain('federated-topology-svg-mobile');
+
+    const promptHtml = renderToStaticMarkup(
+      createElement(FederatedTopologyDiagram, {
+        ...baseProps,
+        status: 'awaiting-consent',
+        activeHop: 1,
+        hop1Status: 'prompting',
+      })
+    );
+    expect(promptHtml).toContain('Awaiting Hop 1 Consent');
+    expect(promptHtml).toContain('GATE 1 · PROMPT');
+
+    const verifiedHtml = renderToStaticMarkup(
+      createElement(FederatedTopologyDiagram, {
+        ...baseProps,
+        status: 'verified',
+        hop1Status: 'verified',
+        hop2Status: 'verified',
+      })
+    );
+    expect(verifiedHtml).toContain('3-Node Verified');
+    expect(verifiedHtml).toContain('GATE 1 · PASSED');
+    expect(verifiedHtml).toContain('GATE 2 · PASSED');
+    expect(verifiedHtml).toContain('Digest Verified');
+
+    const tamperedHtml = renderToStaticMarkup(
+      createElement(FederatedTopologyDiagram, {
+        ...baseProps,
+        status: 'tampered',
+        hop1Status: 'verified',
+        hop2Status: 'verified',
+      })
+    );
+    expect(tamperedHtml).toContain('Tamper Detected');
+    expect(tamperedHtml).toContain('Digest Mismatch!');
+
+    const errorHtml = renderToStaticMarkup(
+      createElement(FederatedTopologyDiagram, {
+        ...baseProps,
+        status: 'error',
+        hop1Status: 'error',
+      })
+    );
+    expect(errorHtml).toContain('Blocked Fail-Closed');
+    expect(errorHtml).toContain('GATE 1 · BLOCKED');
   });
 });

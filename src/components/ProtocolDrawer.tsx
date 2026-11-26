@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LoadedCallerNode } from '../runtime/engine';
+import {
+  createOfflineTamperedSampleReceipt,
+  createTamperedReceiptCopy,
+  verifyImportedReceiptJson,
+} from '../runtime/receipt';
 import type {
+  ImportedReceiptVerificationResult,
   LiveSpecAuditReport,
   NetworkLogEntry,
   PeerArtifactBundle,
+  VerifiableReceipt,
 } from '../runtime/types';
+import {
+  FederatedTopologyDiagram,
+  type FederatedTopologyDiagramProps,
+} from './FederatedTopologyDiagram';
 
 interface ProtocolDrawerProps {
   open: boolean;
@@ -12,14 +23,15 @@ interface ProtocolDrawerProps {
   callerNode: LoadedCallerNode | null;
   peerArtifacts: PeerArtifactBundle[];
   networkLogs: NetworkLogEntry[];
-  activeRouterLabel: string;
+  currentReceipt: VerifiableReceipt | null;
+  topologyProps: Omit<FederatedTopologyDiagramProps, 'variant'>;
   veritasQuickUrl: string;
   kestrelQuickUrl: string;
   onAuditLiveSite: (url: string) => Promise<LiveSpecAuditReport>;
   onBindCustomPeer: (url: string) => void;
 }
 
-type DrawerTab = 'topology' | 'auditor' | 'json' | 'network';
+type DrawerTab = 'topology' | 'auditor' | 'verify' | 'json' | 'network';
 
 export function ProtocolDrawer({
   open,
@@ -27,7 +39,8 @@ export function ProtocolDrawer({
   callerNode,
   peerArtifacts,
   networkLogs,
-  activeRouterLabel,
+  currentReceipt,
+  topologyProps,
   veritasQuickUrl,
   kestrelQuickUrl,
   onAuditLiveSite,
@@ -38,6 +51,11 @@ export function ProtocolDrawer({
   const [auditUrl, setAuditUrl] = useState(veritasQuickUrl);
   const [auditReport, setAuditReport] = useState<LiveSpecAuditReport | null>(null);
   const [auditing, setAuditing] = useState(false);
+
+  const [receiptJsonInput, setReceiptJsonInput] = useState('');
+  const [offlineResult, setOfflineResult] = useState<ImportedReceiptVerificationResult | null>(null);
+  const [verifyingOffline, setVerifyingOffline] = useState(false);
+
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -67,6 +85,33 @@ export function ProtocolDrawer({
     } finally {
       setAuditing(false);
     }
+  };
+
+  const runOfflineVerify = async (rawPayload?: string) => {
+    const text = rawPayload ?? receiptJsonInput;
+    setVerifyingOffline(true);
+    try {
+      const res = await verifyImportedReceiptJson(text);
+      setOfflineResult(res);
+    } finally {
+      setVerifyingOffline(false);
+    }
+  };
+
+  const handleLoadCurrentReceipt = async () => {
+    if (!currentReceipt) return;
+    const formatted = JSON.stringify(currentReceipt, null, 2);
+    setReceiptJsonInput(formatted);
+    await runOfflineVerify(formatted);
+  };
+
+  const handleLoadTamperedSample = async () => {
+    const tampered = currentReceipt
+      ? createTamperedReceiptCopy(currentReceipt)
+      : await createOfflineTamperedSampleReceipt();
+    const formatted = JSON.stringify(tampered, null, 2);
+    setReceiptJsonInput(formatted);
+    await runOfflineVerify(formatted);
   };
 
   const veritasBundle = peerArtifacts.find((p) => p.networkName.includes('veritas')) ?? peerArtifacts[0];
@@ -107,7 +152,7 @@ export function ProtocolDrawer({
             className={`drawer-tab ${tab === 'topology' ? 'active' : ''}`}
             onClick={() => setTab('topology')}
           >
-            3-Node Topology
+            Topology
           </button>
           <button
             type="button"
@@ -117,7 +162,17 @@ export function ProtocolDrawer({
             onClick={() => setTab('auditor')}
             data-testid="tab-spec-auditor"
           >
-            Live Spec Auditor
+            Spec Auditor
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'verify'}
+            className={`drawer-tab ${tab === 'verify' ? 'active' : ''}`}
+            onClick={() => setTab('verify')}
+            data-testid="tab-verify-receipt"
+          >
+            Verify Receipt
           </button>
           <button
             type="button"
@@ -137,7 +192,7 @@ export function ProtocolDrawer({
             onClick={() => setTab('network')}
             data-testid="tab-network-log"
           >
-            Network &amp; CORS ({networkLogs.length})
+            Network ({networkLogs.length})
           </button>
         </div>
 
@@ -146,119 +201,10 @@ export function ProtocolDrawer({
             <>
               <p className="field-hint">
                 All three agent networks execute inside the visitor&apos;s browser tab with independent per-hop trust
-                boundaries and destination-scoped sly_data isolation.
+                boundaries and destination-scoped <span className="mono">sly_data</span> isolation.
               </p>
 
-              <svg
-                className="topology-svg"
-                viewBox="0 0 640 356"
-                role="img"
-                aria-label="Meridian Mesh 3-node multi-hop Open Agentic Web topology diagram"
-              >
-                <rect x="0" y="0" width="640" height="356" fill="#FAF8F4" />
-
-                {/* Node 1: Meridian Hub */}
-                <rect x="16" y="20" width="182" height="220" fill="#FDFBF7" stroke="#1E1B18" strokeWidth="1.5" />
-                <rect x="16" y="20" width="182" height="6" fill="#1E1B18" />
-                <text x="26" y="46" fill="#1E1B18" fontSize="12" fontWeight="700" fontFamily="Space Grotesk, sans-serif">
-                  1. Meridian Hub
-                </text>
-                <rect x="26" y="60" width="162" height="34" fill="#F1EDE4" stroke="#DCD6CB" />
-                <text x="34" y="81" fill="#1E1B18" fontSize="10.5" fontFamily="IBM Plex Mono, monospace">
-                  meridian_orchestrator
-                </text>
-                <rect x="26" y="102" width="162" height="34" fill="#F1EDE4" stroke="#DCD6CB" />
-                <text x="34" y="123" fill="#1E1B18" fontSize="10.5" fontFamily="IBM Plex Mono, monospace">
-                  evidence_synthesizer
-                </text>
-                <rect x="26" y="144" width="162" height="34" fill="#F1EDE4" stroke="#DCD6CB" />
-                <text x="34" y="165" fill="#1E1B18" fontSize="10.5" fontFamily="IBM Plex Mono, monospace">
-                  policy_guard
-                </text>
-                <text x="26" y="204" fill="#B03A1C" fontSize="10" fontFamily="IBM Plex Mono, monospace">
-                  blocks caller secrets
-                </text>
-                <text x="26" y="220" fill="#5E564D" fontSize="10" fontFamily="Space Grotesk, sans-serif">
-                  Caller Origin (Tab)
-                </text>
-
-                {/* Hop 1 Boundary */}
-                <line x1="216" y1="20" x2="216" y2="240" stroke="#C94A29" strokeWidth="2" strokeDasharray="5 4" />
-                <rect x="199" y="100" width="34" height="40" fill="#B03A1C" />
-                <text x="216" y="117" textAnchor="middle" fill="#FDFBF7" fontSize="9" fontWeight="700" fontFamily="Space Grotesk, sans-serif">
-                  HOP 1
-                </text>
-                <text x="216" y="131" textAnchor="middle" fill="#FDFBF7" fontSize="8.5" fontFamily="Space Grotesk, sans-serif">
-                  GATE
-                </text>
-
-                {/* Node 2: Veritas Peer */}
-                <rect x="234" y="20" width="176" height="220" fill="#FDFBF7" stroke="#D99B26" strokeWidth="1.5" />
-                <rect x="234" y="20" width="176" height="6" fill="#D99B26" />
-                <text x="244" y="46" fill="#1E1B18" fontSize="12" fontWeight="700" fontFamily="Space Grotesk, sans-serif">
-                  2. Veritas Peer
-                </text>
-                <rect x="244" y="60" width="156" height="42" fill="#FBF4E2" stroke="#D99B26" />
-                <text x="252" y="85" fill="#1E1B18" fontSize="10.5" fontFamily="IBM Plex Mono, monospace">
-                  veritas_auditor
-                </text>
-                <rect x="244" y="112" width="156" height="42" fill="#FBF4E2" stroke="#D99B26" />
-                <text x="252" y="137" fill="#1E1B18" fontSize="10.5" fontFamily="IBM Plex Mono, monospace">
-                  clause_checker
-                </text>
-                <text x="244" y="182" fill="#3D6B52" fontSize="9.5" fontFamily="IBM Plex Mono, monospace">
-                  allow: audit_scope,
-                </text>
-                <text x="244" y="196" fill="#3D6B52" fontSize="9.5" fontFamily="IBM Plex Mono, monospace">
-                  jurisdiction
-                </text>
-                <text x="244" y="220" fill="#5E564D" fontSize="10" fontFamily="Space Grotesk, sans-serif">
-                  Origin 2 · CORS GET
-                </text>
-
-                {/* Hop 2 Boundary */}
-                <line x1="428" y1="20" x2="428" y2="240" stroke="#C94A29" strokeWidth="2" strokeDasharray="5 4" />
-                <rect x="411" y="100" width="34" height="40" fill="#B03A1C" />
-                <text x="428" y="117" textAnchor="middle" fill="#FDFBF7" fontSize="9" fontWeight="700" fontFamily="Space Grotesk, sans-serif">
-                  HOP 2
-                </text>
-                <text x="428" y="131" textAnchor="middle" fill="#FDFBF7" fontSize="8.5" fontFamily="Space Grotesk, sans-serif">
-                  GATE
-                </text>
-
-                {/* Node 3: Kestrel Peer */}
-                <rect x="446" y="20" width="178" height="220" fill="#FDFBF7" stroke="#3D6B52" strokeWidth="1.5" />
-                <rect x="446" y="20" width="178" height="6" fill="#3D6B52" />
-                <text x="456" y="46" fill="#1E1B18" fontSize="12" fontWeight="700" fontFamily="Space Grotesk, sans-serif">
-                  3. Kestrel Peer
-                </text>
-                <rect x="456" y="60" width="158" height="42" fill="#EDF4F0" stroke="#3D6B52" />
-                <text x="464" y="85" fill="#1E1B18" fontSize="10.5" fontFamily="IBM Plex Mono, monospace">
-                  kestrel_attestor
-                </text>
-                <rect x="456" y="112" width="158" height="42" fill="#EDF4F0" stroke="#3D6B52" />
-                <text x="464" y="137" fill="#1E1B18" fontSize="10.5" fontFamily="IBM Plex Mono, monospace">
-                  sbom_verifier
-                </text>
-                <text x="456" y="182" fill="#3D6B52" fontSize="9.5" fontFamily="IBM Plex Mono, monospace">
-                  allow: artifact_hash,
-                </text>
-                <text x="456" y="196" fill="#3D6B52" fontSize="9.5" fontFamily="IBM Plex Mono, monospace">
-                  sbom_format
-                </text>
-                <text x="456" y="220" fill="#5E564D" fontSize="10" fontFamily="Space Grotesk, sans-serif">
-                  Origin 3 · CORS GET
-                </text>
-
-                {/* Unified Router Isolation Floor */}
-                <rect x="16" y="264" width="608" height="72" fill="#EDF4F0" stroke="#3D6B52" strokeWidth="1.5" />
-                <text x="32" y="292" fill="#1E1B18" fontSize="12" fontWeight="700" fontFamily="Space Grotesk, sans-serif">
-                  Visitor-Owned Browser Runtime &amp; Active Router: {activeRouterLabel}
-                </text>
-                <text x="32" y="314" fill="#3D6B52" fontSize="10.5" fontFamily="IBM Plex Mono, monospace">
-                  All 3 networks run locally; peer routers ignored; BYOK key stays on caller router
-                </text>
-              </svg>
+              <FederatedTopologyDiagram {...topologyProps} variant="drawer" />
 
               <div className="footer-links">
                 <a href="./agent-manifest.json" target="_blank" rel="noreferrer">
@@ -389,6 +335,103 @@ export function ProtocolDrawer({
                       </li>
                     ))}
                   </ul>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === 'verify' && (
+            <>
+              <p className="field-hint">
+                Paste any exported Meridian Mesh receipt JSON to independently recompute its canonical{' '}
+                <span className="mono">SHA-256</span> digest offline inside your browser via Web Crypto.
+              </p>
+
+              <div className="audit-quick-row" role="group" aria-label="Receipt verifier quick actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!currentReceipt}
+                  onClick={() => void handleLoadCurrentReceipt()}
+                  data-testid="load-current-receipt-btn"
+                >
+                  Load Current Receipt
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-tamper"
+                  onClick={() => void handleLoadTamperedSample()}
+                  data-testid="load-tampered-sample-btn"
+                >
+                  Load Tampered Sample
+                </button>
+              </div>
+
+              <div className="field-group">
+                <label htmlFor="offline-receipt-json" className="field-label">
+                  Imported Receipt JSON
+                </label>
+                <textarea
+                  id="offline-receipt-json"
+                  rows={8}
+                  className="field-input verify-textarea mono"
+                  value={receiptJsonInput}
+                  onChange={(e) => setReceiptJsonInput(e.target.value)}
+                  placeholder='{"receiptId":"rcpt-...","canonicalSha256":"..."}'
+                  data-testid="verify-receipt-json-input"
+                />
+              </div>
+
+              <div className="receipt-actions">
+                <button
+                  type="button"
+                  className="btn btn-sage"
+                  disabled={verifyingOffline}
+                  onClick={() => void runOfflineVerify()}
+                  data-testid="run-offline-verify-btn"
+                >
+                  {verifyingOffline ? 'Computing SHA-256…' : 'Verify Digest Offline'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setReceiptJsonInput('');
+                    setOfflineResult(null);
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+
+              {offlineResult && (
+                <div
+                  className={`verify-note offline-verify-card ${offlineResult.ok ? '' : 'tampered'}`}
+                  role="status"
+                  data-testid="offline-verify-result"
+                  data-verify-status={offlineResult.status}
+                >
+                  <div className="audit-item-head">
+                    <strong>{offlineResult.status}</strong>
+                    {offlineResult.verdictId && <span className="mono">{offlineResult.verdictId}</span>}
+                  </div>
+                  <p className="offline-verify-msg">{offlineResult.message}</p>
+                  {offlineResult.expectedSha256 && offlineResult.computedSha256 && (
+                    <dl className="receipt-kv tabular offline-digest-kv">
+                      <dt>Expected SHA-256</dt>
+                      <dd className="mono">{offlineResult.expectedSha256}</dd>
+                      <dt>Computed SHA-256</dt>
+                      <dd className="mono">{offlineResult.computedSha256}</dd>
+                      {typeof offlineResult.federatedPeerCount === 'number' && (
+                        <>
+                          <dt>Federated peers</dt>
+                          <dd className="mono">
+                            {offlineResult.federatedPeerCount} peer(s), {offlineResult.findingCount ?? 0} finding(s)
+                          </dd>
+                        </>
+                      )}
+                    </dl>
+                  )}
                 </div>
               )}
             </>

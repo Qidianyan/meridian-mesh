@@ -349,6 +349,21 @@ export interface LiveSpecAuditReport {
   items: LiveSpecAuditItem[];
 }
 
+export interface ImportedReceiptVerificationResult {
+  ok: boolean;
+  status: 'VERIFIED' | 'TAMPERED' | 'INVALID_JSON' | 'INVALID_SCHEMA';
+  message: string;
+  expectedSha256?: string;
+  computedSha256?: string;
+  receiptId?: string;
+  verdictId?: string;
+  verdictStatus?: string;
+  callerNetwork?: string;
+  federatedPeerCount?: number;
+  hopCount?: number;
+  findingCount?: number;
+}
+
 export interface SiteActionDefinition {
   name: string;
   description: string;

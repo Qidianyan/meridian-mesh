@@ -49,8 +49,9 @@ try {
   const targetUrl = `${hubServer.origin}/?peer=${encodeURIComponent(veritasUrl)}&kestrel=${encodeURIComponent(kestrelUrl)}`;
   await page.goto(targetUrl, { waitUntil: 'networkidle' });
 
-  // 1. Verify initial render, SVG logo, zero clipping, and zero peer contact pre-consent
+  // 1. Verify initial render, SVG topology stage, zero clipping, and zero peer contact pre-consent
   await page.waitForSelector('[data-testid="orchestration-proposal"]');
+  await page.waitForSelector('[data-testid="federated-topology-stage"][data-topology-status="idle"]');
   const titleText = await page.textContent('h1');
   assert(titleText && titleText.includes('Verify federated web agents'), 'Hero heading rendered');
 
@@ -89,6 +90,7 @@ try {
 
   await page.waitForSelector('[data-outcome-status="verified"]');
   await page.waitForSelector('[data-testid="verifiable-receipt"]');
+  await page.waitForSelector('[data-testid="federated-topology-stage"][data-topology-status="verified"]');
 
   const verifiedBadge = await page.textContent('[data-testid="outcome-status-badge"]');
   assert(verifiedBadge?.includes('Verified · 3 Nodes'), `Expected Verified · 3 Nodes, got ${verifiedBadge}`);
@@ -116,7 +118,25 @@ try {
     'Zero Authorization headers ever reached any peer origin'
   );
 
-  // 5. Verify live SHA-256 receipt integrity check button + conformance probe
+  // Verify Peer column renders compact non-wrapping labels (Veritas / Kestrel) on 1 single line
+  const peerCells = await page.locator('[data-testid="finding-peer-cell"]').evaluateAll((els) =>
+    els.map((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return {
+        text: (el.textContent || '').trim(),
+        title: el.getAttribute('title') || '',
+        lineCount: range.getClientRects().length,
+      };
+    })
+  );
+  assert(peerCells.length >= 6, `Expected >= 6 finding rows, got ${peerCells.length}`);
+  for (const c of peerCells) {
+    assert(c.text === 'Veritas' || c.text === 'Kestrel', `Unexpected peer cell text: ${c.text}`);
+    assert(c.lineCount === 1, `Peer cell wrapped onto ${c.lineCount} lines`);
+  }
+
+  // 5. Verify live SHA-256 receipt integrity + Markdown audit export + conformance probe
   await page.click('[data-testid="verify-receipt-btn"]');
   const verifyMsg = await page.textContent('[data-testid="verify-receipt-status"]');
   assert(verifyMsg?.includes('SHA-256 verified cleanly'), `Receipt verification failed: ${verifyMsg}`);
@@ -126,38 +146,45 @@ try {
   assert(probeMsg?.includes('PASS'), `Expected PASS on denied-origin probe, got ${probeMsg}`);
 
   if (captureMode) {
+    // Frame 03: Live 3-Node Federated SVG Topology (Verified) + Trace + Sticky Verified Receipt!
     await page.evaluate(() => {
-      const el = document.querySelector('[data-testid="execution-outcome"]');
-      if (el) el.scrollIntoView({ block: 'start', behavior: 'instant' });
+      const el = document.querySelector('[data-testid="federated-topology-stage"]');
+      if (el) {
+        const top = el.getBoundingClientRect().top + window.scrollY - 68;
+        window.scrollTo({ top, behavior: 'instant' });
+      }
     });
     await page.waitForTimeout(150);
     await saveShot(page, '03_live_execution_trace.png');
   }
 
-  // 6. Trigger Tamper Check simulation + open Protocol Drawer Live Spec Auditor for 05_multi_hop_receipt.png
+  // 6. Trigger Tamper Check simulation for 05_multi_hop_receipt.png (clean Peer column + Kestrel steps + Tamper alert!)
   await page.click('[data-testid="toggle-tamper-btn"]');
   const tamperKind = await page.getAttribute('[data-testid="verify-receipt-status"]', 'data-verify-kind');
   assert(tamperKind === 'tampered', `Expected tampered state, got ${tamperKind}`);
 
   if (captureMode) {
-    // Scroll to frame Hop 1 Veritas + Hop 2 Kestrel specialist steps, 7-row multi-peer findings table, AND sticky tampered receipt
     await page.evaluate(() => {
-      const el = document.querySelector('[data-testid="execution-outcome"]');
-      if (el) {
-        const top = el.getBoundingClientRect().top + window.scrollY;
-        window.scrollTo({ top: top + 745, behavior: 'instant' });
+      const table = document.querySelector('[data-testid="findings-table"]');
+      if (table) {
+        const top = table.getBoundingClientRect().top + window.scrollY - 120;
+        window.scrollTo({ top, behavior: 'instant' });
       }
     });
     await page.waitForTimeout(150);
     await saveShot(page, '05_multi_hop_receipt.png');
   }
 
-  // Restore Sealed receipt cleanly
+  // Restore Sealed receipt cleanly + test Markdown Audit export
   await page.click('[data-testid="toggle-tamper-btn"]');
   const restoredKind = await page.getAttribute('[data-testid="verify-receipt-status"]', 'data-verify-kind');
   assert(restoredKind === 'ok', `Expected restored ok state, got ${restoredKind}`);
 
-  // 7. Test Protocol & Network Drawer + Live Spec Auditor on live Kestrel peer
+  await page.click('[data-testid="export-audit-md-btn"]');
+  const mdMsg = await page.textContent('[data-testid="export-receipt-status"]');
+  assert(mdMsg?.includes('Exported Markdown audit report'), `Markdown export failed: ${mdMsg}`);
+
+  // 7. Test Protocol & Network Drawer -> Live Spec Auditor + Offline Verify Receipt
   await page.click('[data-testid="open-protocol-drawer"]');
   await page.waitForSelector('[data-testid="protocol-drawer"]');
   await page.click('[data-testid="tab-spec-auditor"]');
@@ -165,6 +192,12 @@ try {
   await page.waitForSelector('[data-testid="spec-audit-report"][data-overall-status="PASS"]');
   const auditSummary = await page.textContent('[data-testid="spec-audit-report"]');
   assert(auditSummary?.includes('8 PASS / 0 WARN / 0 FAIL'), `Expected 8 PASS live audit, got ${auditSummary}`);
+
+  await page.click('[data-testid="tab-verify-receipt"]');
+  await page.click('[data-testid="load-current-receipt-btn"]');
+  await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="VERIFIED"]');
+  await page.click('[data-testid="load-tampered-sample-btn"]');
+  await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="TAMPERED"]');
   await page.click('[data-testid="close-protocol-drawer"]');
 
   // 8. Test BYOK Inference Drawer save & clear
@@ -180,6 +213,7 @@ try {
   const mobilePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await mobilePage.goto(`${hubServer.origin}/`, { waitUntil: 'networkidle' });
   await mobilePage.waitForSelector('[data-testid="orchestration-proposal"]');
+  await mobilePage.waitForSelector('[data-testid="federated-topology-svg-mobile"]');
   const mobileOverflow = await mobilePage.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1
   );
@@ -194,7 +228,7 @@ try {
   assert(pageErrors.length === 0, `Uncaught page errors found: ${pageErrors.join('; ')}`);
 
   console.log(
-    `E2E PASS: 3-origin multi-hop flow verified (${hubServer.origin} -> ${veritasServer.origin} -> ${kestrelServer.origin}), Tamper Check + Live Spec Auditor PASS, 0 console errors, 0 broken images, 0 peer auth leaks.`
+    `E2E PASS: V3 3-origin multi-hop flow verified (${hubServer.origin} -> ${veritasServer.origin} -> ${kestrelServer.origin}), SVG Topology + Peer No-Wrap + Markdown Export + Offline Verifier + Live Spec Auditor PASS, 0 console errors.`
   );
 } finally {
   await browser.close();
