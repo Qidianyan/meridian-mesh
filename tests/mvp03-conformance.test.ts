@@ -769,6 +769,72 @@ describe('MVP Profile 0.3 — Live Spec Auditor (External Site Compliance Engine
     expect(report.items.find((i) => i.id === 'CORS_HEADER')?.status).toBe('FAIL');
     expect(report.items.find((i) => i.id === 'SLY_DATA_HYGIENE')?.status).toBe('FAIL');
     expect(report.items.find((i) => i.id === 'SLY_DATA_HYGIENE')?.remediation).toContain('explicit');
+
+    // Also verify wildcard detection inside destination-scoped by_destination map
+    const byDestWildcardNet: AgentNetworkDefinition = {
+      tools: [
+        {
+          name: 'front',
+          instructions: 'Wildcard inside destination map',
+          tools: [],
+          allow: { to_downstream: { by_destination: { partner_a: ['*'] } } },
+        },
+      ],
+    };
+    const byDestReport = await runLiveSpecAudit('https://leaky.example/leaky_net', {
+      baseUrl: 'http://127.0.0.1:4173/',
+      fetchImpl: async (input) => {
+        const u = String(input);
+        if (u.endsWith('/agent-manifest.json')) {
+          return new Response(JSON.stringify(leakyManifest), {
+            status: 200,
+            headers: { 'access-control-allow-origin': '*' },
+          });
+        }
+        if (u.endsWith('/leaky.network.json')) {
+          return new Response(JSON.stringify(byDestWildcardNet), {
+            status: 200,
+            headers: { 'access-control-allow-origin': '*' },
+          });
+        }
+        return new Response('{}', { status: 404 });
+      },
+    });
+    expect(byDestReport.items.find((i) => i.id === 'SLY_DATA_HYGIENE')?.status).toBe('FAIL');
+  });
+
+  it('logs an explicit error trace step and seals a verifiable partial receipt when Hop 2 fails with HTTP 502 after Hop 1 succeeds', async () => {
+    const hubServer = await startStaticCorsServer(PUBLIC_DIR, '127.0.0.1', 0);
+    const veritasServer = await startStaticCorsServer(VERITAS_DIR, 'localhost', 0);
+    try {
+      const wrappedFetch: typeof fetch = async (input, init) => {
+        const u = String(input);
+        if (u.includes('kestrel-down.example')) {
+          return new Response('Bad Gateway', { status: 502 });
+        }
+        return globalThis.fetch(input, init);
+      };
+      const engine = new MeridianMeshEngine({
+        baseUrl: `${hubServer.origin}/`,
+        fetchImpl: wrappedFetch,
+        peerUrlOverride: `${veritasServer.origin}/veritas_compliance_peer`,
+        kestrelUrlOverride: 'https://kestrel-down.example/kestrel_provenance_peer',
+      });
+      await engine.loadCallerNode();
+      const proposal = engine.compileProposal('Verify partial failure telemetry on Hop 2 HTTP 502', DEFAULT_INFERENCE_PROFILE);
+      const outcome = await engine.executeMultiHopProposal(
+        proposal,
+        async () => 'allow-once',
+        DEFAULT_INFERENCE_PROFILE
+      );
+      expect(outcome.status).toBe('partial');
+      expect(outcome.receipt?.verdictStatus).toBe('PARTIAL_FAIL_CLOSED');
+      expect(outcome.steps.some((s) => s.status === 'error' && s.summary.includes('HTTP 502'))).toBe(true);
+      expect((await verifyReceiptIntegrity(outcome.receipt!)).valid).toBe(true);
+    } finally {
+      await hubServer.close();
+      await veritasServer.close();
+    }
   });
 
   it('fails closed when auditing a requested network name missing from the peer manifest', async () => {

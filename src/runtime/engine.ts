@@ -855,6 +855,23 @@ export class MeridianMeshEngine {
       });
     }
 
+    if (lastErrorMessage) {
+      const failedHop = proposal.hops[hopReceipts.length];
+      if (failedHop && !steps.some((s) => s.summary === lastErrorMessage)) {
+        steps.push({
+          id: makeId('step'),
+          index: stepIndex++,
+          originRole: 'boundary',
+          nodeName: failedHop.peerLabel,
+          agentName: 'browser_runtime',
+          action: `Hop ${failedHop.hopIndex} failed (fail closed)`,
+          status: 'error',
+          durationMs: 1,
+          summary: lastErrorMessage,
+        });
+      }
+    }
+
     if (lastErrorMessage && peerArtifacts.length === 0) {
       return {
         status: 'error',

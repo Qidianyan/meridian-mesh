@@ -122,8 +122,8 @@ export function App() {
     } else if (mode === 'cross-origin') {
       engine.setPeerUrlOverride('http://localhost:4174/veritas_compliance_peer');
       engine.setKestrelUrlOverride('http://127.0.0.1:4175/kestrel_provenance_peer');
-    } else if (customPeerUrl) {
-      engine.setPeerUrlOverride(initialVeritas || customPeerUrl);
+    } else if (customPeerUrl || initialVeritas) {
+      engine.setPeerUrlOverride(customPeerUrl || initialVeritas);
       engine.setKestrelUrlOverride(initialKestrel);
     }
     recompileProposal();
@@ -221,6 +221,12 @@ export function App() {
     return proposal.hops.every((hop) => engineRef.current!.isOriginSessionTrusted(hop.peerOrigin));
   }, [proposal, sessionTrustRevision]);
 
+  const anyHopTrusted = useMemo(() => {
+    void sessionTrustRevision;
+    if (!proposal || !engineRef.current) return false;
+    return proposal.hops.some((hop) => engineRef.current!.isOriginSessionTrusted(hop.peerOrigin));
+  }, [proposal, sessionTrustRevision]);
+
   const veritasQuickUrl = proposal?.hops[0]?.peerNetworkUrl ?? './peers/veritas/veritas_compliance_peer';
   const kestrelQuickUrl = proposal?.hops[1]?.peerNetworkUrl ?? './peers/kestrel/kestrel_provenance_peer';
 
@@ -252,6 +258,7 @@ export function App() {
           onReviewAndRun={() => void handleReviewAndRun()}
           isRunning={isRunning}
           allHopsTrusted={allHopsTrusted}
+          anyHopTrusted={anyHopTrusted}
           onRevokeTrust={() => {
             engineRef.current?.revokeSessionConsent();
             setSessionTrustRevision((v) => v + 1);

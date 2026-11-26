@@ -1012,9 +1012,12 @@ async function runLiveSpecAudit(rawUrl, options) {
       remediation: "Publish links.json with Access-Control-Allow-Origin: * if declaring external link slots."
     });
   }
-  const hasWildcardSly = (parsedNetwork?.tools ?? []).some(
-    (a) => (a.allow?.to_downstream?.sly_data ?? []).includes("*")
-  );
+  const hasWildcardSly = (parsedNetwork?.tools ?? []).some((a) => {
+    const flatDown = a.allow?.to_downstream?.sly_data ?? [];
+    const byDestDown = Object.values(a.allow?.to_downstream?.by_destination ?? {}).flat();
+    const up = a.allow?.to_upstream?.sly_data ?? [];
+    return flatDown.includes("*") || byDestDown.includes("*") || up.includes("*");
+  });
   const slyPolicyDefault = manifest.peer_policy?.sly_data_default ?? "deny";
   items.push({
     id: "SLY_DATA_HYGIENE",
@@ -1790,6 +1793,22 @@ var MeridianMeshEngine = class {
         slyDataBlockedKeys: hop.slyDataAudit.blockedKeys,
         status: "verified"
       });
+    }
+    if (lastErrorMessage) {
+      const failedHop = proposal.hops[hopReceipts.length];
+      if (failedHop && !steps.some((s) => s.summary === lastErrorMessage)) {
+        steps.push({
+          id: makeId("step"),
+          index: stepIndex++,
+          originRole: "boundary",
+          nodeName: failedHop.peerLabel,
+          agentName: "browser_runtime",
+          action: `Hop ${failedHop.hopIndex} failed (fail closed)`,
+          status: "error",
+          durationMs: 1,
+          summary: lastErrorMessage
+        });
+      }
     }
     if (lastErrorMessage && peerArtifacts.length === 0) {
       return {

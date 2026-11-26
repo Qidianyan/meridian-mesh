@@ -42,6 +42,7 @@ interface IntentProposalStageProps {
   onReviewAndRun: () => void;
   isRunning: boolean;
   allHopsTrusted: boolean;
+  anyHopTrusted: boolean;
   onRevokeTrust: () => void;
 }
 
@@ -57,6 +58,7 @@ export function IntentProposalStage({
   onReviewAndRun,
   isRunning,
   allHopsTrusted,
+  anyHopTrusted,
   onRevokeTrust,
 }: IntentProposalStageProps) {
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -207,8 +209,11 @@ export function IntentProposalStage({
                 <div>
                   <div className="sly-col-label allow">Per-peer sly_data isolation</div>
                   <ul className="sly-keys">
-                    <li>Veritas: audit_scope, jurisdiction</li>
-                    <li>Kestrel: artifact_hash, sbom_format</li>
+                    {proposal.hops.map((hop) => (
+                      <li key={hop.peerReference}>
+                        {hop.peerLabel.split(' ')[0]}: {hop.slyDataAudit.allowedKeys.join(', ') || 'none'}
+                      </li>
+                    ))}
                   </ul>
                 </div>
                 <div>
@@ -272,7 +277,7 @@ export function IntentProposalStage({
             </div>
 
             <div className="proposal-cta-group">
-              {allHopsTrusted && (
+              {anyHopTrusted && (
                 <button type="button" className="btn btn-ghost" onClick={onRevokeTrust}>
                   Revoke session trust
                 </button>

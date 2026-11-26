@@ -311,10 +311,13 @@ export async function runLiveSpecAudit(
     });
   }
 
-  // 6. sly_data boundary hygiene
-  const hasWildcardSly = (parsedNetwork?.tools ?? []).some((a) =>
-    (a.allow?.to_downstream?.sly_data ?? []).includes('*')
-  );
+  // 6. sly_data boundary hygiene (flat downstream, per-destination downstream, and upstream)
+  const hasWildcardSly = (parsedNetwork?.tools ?? []).some((a) => {
+    const flatDown = a.allow?.to_downstream?.sly_data ?? [];
+    const byDestDown = Object.values(a.allow?.to_downstream?.by_destination ?? {}).flat();
+    const up = a.allow?.to_upstream?.sly_data ?? [];
+    return flatDown.includes('*') || byDestDown.includes('*') || up.includes('*');
+  });
   const slyPolicyDefault = manifest.peer_policy?.sly_data_default ?? 'deny';
   items.push({
     id: 'SLY_DATA_HYGIENE',
