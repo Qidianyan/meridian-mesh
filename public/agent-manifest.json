@@ -1,0 +1,98 @@
+{
+  "brand": "Meridian Research Hub",
+  "spec_profile": "worldwide-agentic-web/mvp-0.3",
+  "networks": [
+    {
+      "name": "meridian_research_hub",
+      "front_man": "meridian_orchestrator",
+      "hocon": "./meridian_research_hub.network.json",
+      "description": "Cross-origin Open Agentic Web research & compliance orchestration hub that discovers federated peers, enforces explicit visitor trust boundaries, filters private sly_data, and issues SHA-256 verifiable execution receipts.",
+      "tags": [
+        "open-agentic-web",
+        "mvp-0.3",
+        "trust-boundary",
+        "research-compliance"
+      ],
+      "sample_queries": [
+        "Audit our EU AI Act Art. 50 transparency dossier with Veritas Compliance Peer and issue a verifiable receipt",
+        "Cross-check supply-chain provenance disclosures against MVP Profile 0.3 trust boundary requirements",
+        "Evaluate Open Agentic Web CORS isolation and sly_data redaction readiness for a public medical research site"
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1",
+    "default_model": "alibaba/qwen3.8-flash",
+    "supports_sandbox": true
+  },
+  "allowed_peers": [
+    "http://localhost:4174",
+    "http://127.0.0.1:4174",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173"
+  ],
+  "peer_policy": {
+    "mode": "closed",
+    "deny_origins": [
+      "https://untrusted-broker.example"
+    ],
+    "require_explicit_consent": true,
+    "sly_data_default": "deny",
+    "note": "Contacts only allowlisted peer origins after explicit visitor approval. Visitor BYOK keys are sent exclusively to the visitor-selected LLM router and never to peer sites."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "meridian_research_hub",
+    "front_man": "meridian_orchestrator",
+    "available": false,
+    "reason": "Static CORS-enabled bundle; grounded tools execute via registered same-origin site actions and peer action bridges."
+  },
+  "theme": {
+    "primary": "#C94A29",
+    "canvas": "#FAF8F4"
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "meridian_research_hub",
+        "front_man": "meridian_orchestrator",
+        "aliases": [
+          "meridian_research_hub",
+          "meridian_orchestrator"
+        ],
+        "url": "meridian_research_hub"
+      }
+    ],
+    "imports": [
+      {
+        "reference": "veritas_compliance_peer",
+        "description": "External regulatory clause and provenance compliance peer."
+      }
+    ],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "runtime_module": "./runtime.js",
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  },
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "get_mesh_directory",
+      "verify_manifest_digest",
+      "export_audit_receipt"
+    ]
+  }
+}

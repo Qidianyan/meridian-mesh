@@ -1,0 +1,18 @@
+{
+  "protocol": "nsdeploy-link/v1",
+  "exports": [
+    {
+      "network": "veritas_compliance_peer",
+      "front_man": "veritas_auditor",
+      "aliases": [
+        "veritas_compliance_peer",
+        "veritas_auditor"
+      ],
+      "url": "veritas_compliance_peer"
+    }
+  ],
+  "imports": [],
+  "link_updates": {
+    "mode": "browser-local"
+  }
+}

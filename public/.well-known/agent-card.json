@@ -1,0 +1,20 @@
+{
+  "name": "Meridian Research Hub",
+  "description": "Open Agentic Web MVP Profile 0.3 browser-native research and compliance orchestration mesh with explicit visitor trust boundaries and verifiable SHA-256 receipts.",
+  "version": "0.3.0",
+  "capabilities": {
+    "streaming": true,
+    "browserNativeExecution": true,
+    "peerComposition": true,
+    "slyDataFirewall": true
+  },
+  "defaultInputModes": ["text/plain", "application/json"],
+  "defaultOutputModes": ["text/plain", "application/json"],
+  "skills": [
+    {
+      "id": "meridian_research_hub",
+      "name": "Cross-Origin Research & Compliance Audit",
+      "description": "Decomposes audit intents, enforces sly_data boundaries, and coordinates visitor-approved checks with Veritas Compliance Peer."
+    }
+  ]
+}

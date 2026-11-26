@@ -1,0 +1,23 @@
+{
+  "protocol": "nsdeploy-link/v1",
+  "exports": [
+    {
+      "network": "meridian_research_hub",
+      "front_man": "meridian_orchestrator",
+      "aliases": [
+        "meridian_research_hub",
+        "meridian_orchestrator"
+      ],
+      "url": "meridian_research_hub"
+    }
+  ],
+  "imports": [
+    {
+      "reference": "veritas_compliance_peer",
+      "default_target": "./peers/veritas/veritas_compliance_peer"
+    }
+  ],
+  "link_updates": {
+    "mode": "browser-local"
+  }
+}

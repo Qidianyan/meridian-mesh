@@ -1,0 +1,114 @@
+// Dual-origin static CORS server for Meridian Research Hub (127.0.0.1:4173)
+// and Veritas Compliance Peer (localhost:4174).
+import http from 'node:http';
+import { readFile, stat, realpath } from 'node:fs/promises';
+import path from 'node:path';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+export async function startStaticCorsServer(folder, host, port) {
+  const root = await realpath(folder);
+  const requestLog = [];
+
+  const server = http.createServer(async (req, res) => {
+    const rawUrl = req.url || '/';
+    const urlPath = new URL(rawUrl, 'http://localhost').pathname;
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Accept',
+      });
+      res.end();
+      return;
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { Allow: 'GET, HEAD, OPTIONS' });
+      res.end('Method Not Allowed');
+      return;
+    }
+
+    const decoded = decodeURIComponent(urlPath);
+    let candidate = path.resolve(root, `.${path.sep}${decoded}`);
+    if (candidate !== root && !candidate.startsWith(`${root}${path.sep}`)) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
+
+    let info;
+    try {
+      info = await stat(candidate);
+    } catch {
+      res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
+      res.end('Not Found');
+      return;
+    }
+
+    if (info.isDirectory()) {
+      candidate = path.join(candidate, 'index.html');
+    }
+
+    try {
+      const body = await readFile(candidate);
+      const ext = path.extname(candidate).toLowerCase();
+      const headers = {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      };
+      requestLog.push({
+        method: req.method,
+        path: urlPath,
+        origin: req.headers.origin || null,
+        authorizationPresent: Boolean(req.headers.authorization),
+        status: 200,
+      });
+      res.writeHead(200, headers);
+      res.end(req.method === 'HEAD' ? '' : body);
+    } catch {
+      res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
+      res.end('Not Found');
+    }
+  });
+
+  await new Promise((resolvePromise, rejectPromise) => {
+    server.once('error', rejectPromise);
+    server.listen(port, host, () => resolvePromise());
+  });
+
+  const address = server.address();
+  const actualPort = typeof address === 'object' && address ? address.port : port;
+  return {
+    server,
+    port: actualPort,
+    origin: `http://${host}:${actualPort}`,
+    requestLog,
+    close: () => new Promise((r) => server.close(() => r())),
+  };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const rootDir = path.resolve(import.meta.dirname, '..');
+  const distDir = path.join(rootDir, 'dist');
+  const peerDir = path.join(distDir, 'peers', 'veritas');
+  const hub = await startStaticCorsServer(distDir, '127.0.0.1', 4173);
+  const peer = await startStaticCorsServer(peerDir, 'localhost', 4174);
+  console.log(`Meridian Research Hub:   ${hub.origin}/`);
+  console.log(`Veritas Compliance Peer: ${peer.origin}/veritas_compliance_peer`);
+  console.log('Press Ctrl+C to stop both nodes.');
+}

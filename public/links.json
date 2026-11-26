@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "networks": {
+    "meridian_research_hub": {
+      "veritas_compliance_peer": "./peers/veritas/veritas_compliance_peer"
+    }
+  }
+}

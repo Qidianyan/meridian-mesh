@@ -1,0 +1,36 @@
+{
+  "name": "meridian-mesh",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "description": "Meridian Mesh — Open Agentic Web MVP Profile 0.3 browser-native multi-agent compliance & research mesh with dual interoperable peers, explicit trust boundaries, and SHA-256 verifiable receipts.",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite --port 4173",
+    "build": "tsc --noEmit && vite build && node scripts/build-runtime-bundle.mjs",
+    "preview": "vite preview --port 4173",
+    "serve:mesh": "node scripts/serve-mesh.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "check:interop": "node scripts/check-interop.mjs"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.2.5",
+    "@fontsource/space-grotesk": "^5.2.5",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "esbuild": "^0.25.2",
+    "jsdom": "^26.1.0",
+    "playwright-core": "^1.52.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.3"
+  }
+}

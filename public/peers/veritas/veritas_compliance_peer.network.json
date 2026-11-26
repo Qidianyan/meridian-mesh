@@ -1,0 +1,76 @@
+{
+  "metadata": {
+    "description": "Veritas Compliance Peer — Independent two-agent regulatory clause and Open Agentic Web MVP 0.3 provenance verification network.",
+    "version": "0.3.0",
+    "spec_profile": "worldwide-agentic-web/mvp-0.3"
+  },
+  "llm_config": {
+    "model_name": "alibaba/qwen3.8-flash"
+  },
+  "max_steps": 6,
+  "max_execution_seconds": 30,
+  "commondefs": {
+    "replacement_strings": {
+      "peer_name": "Veritas Compliance Peer",
+      "clause_policy": "Return deterministic clause pass/warning findings grounded in EU AI Act Art. 50/53, NIST AI RMF GV-1/MP-4, and Open Agentic Web MVP Profile 0.3. Never request caller credentials or private sly_data."
+    }
+  },
+  "tools": [
+    {
+      "name": "veritas_auditor",
+      "function": {
+        "description": "Front agent of Veritas Compliance Peer. Coordinates regulatory clause scoring with clause_checker and returns a structured compliance verdict and remediation checklist.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "description": "Bounded compliance verification prompt (<=140 chars recommended)."
+            }
+          },
+          "required": [
+            "request"
+          ]
+        }
+      },
+      "instructions": "You are the front auditor for {peer_name}. {clause_policy} Delegate clause lookup to clause_checker and return a concise verdict with explicit clause IDs and verdict code.",
+      "allow": {
+        "to_downstream": {
+          "sly_data": []
+        },
+        "to_upstream": {
+          "sly_data": [
+            "compliance_verdict_id"
+          ]
+        }
+      },
+      "tools": [
+        "clause_checker"
+      ]
+    },
+    {
+      "name": "clause_checker",
+      "function": {
+        "description": "Internal clause verification specialist evaluating transparency, CORS isolation, explicit consent, and provenance rules.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "framework": {
+              "type": "string",
+              "description": "Target regulatory or protocol framework."
+            },
+            "claims": {
+              "type": "string",
+              "description": "Summary of claims to evaluate."
+            }
+          },
+          "required": [
+            "claims"
+          ]
+        }
+      },
+      "instructions": "Map each submitted claim to exact clause IDs (EU-AI-50.2, EU-AI-53.1, NIST-GV-1.3, OAW-MVP03-3.2, OAW-MVP03-5.1) and return PASS, REVIEW, or FAIL with factual rationale.",
+      "tools": []
+    }
+  ]
+}

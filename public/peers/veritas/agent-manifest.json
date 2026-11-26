@@ -1,0 +1,82 @@
+{
+  "brand": "Veritas Compliance Peer",
+  "spec_profile": "worldwide-agentic-web/mvp-0.3",
+  "networks": [
+    {
+      "name": "veritas_compliance_peer",
+      "front_man": "veritas_auditor",
+      "hocon": "./veritas_compliance_peer.network.json",
+      "description": "Independent Open Agentic Web peer node auditing EU AI Act Art. 50/53 transparency clauses, NIST AI RMF governance controls, and MVP Profile 0.3 trust-boundary conformance.",
+      "tags": [
+        "compliance-peer",
+        "eu-ai-act",
+        "mvp-0.3",
+        "callable-peer"
+      ],
+      "sample_queries": [
+        "Verify EU AI Act Art. 50 machine-readable provenance disclosures",
+        "Audit MVP Profile 0.3 sly_data redaction and CORS trust boundary controls"
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://peer-advisory-router.veritas.invalid/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1",
+    "note": "Informational peer router only. Per MVP Profile 0.3 Section 4, callers MUST retain their active router and MUST NOT disclose visitor keys to this peer."
+  },
+  "allowed_peers": [],
+  "peer_policy": {
+    "mode": "closed",
+    "deny_origins": [],
+    "require_explicit_consent": true,
+    "sly_data_default": "deny",
+    "note": "Leaf compliance peer. Executes strictly inside the caller browser using caller inference and budgets."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "veritas_compliance_peer",
+    "front_man": "veritas_auditor",
+    "available": false,
+    "reason": "Static CORS-enabled peer node sharing read-only compliance checks through its action bridge."
+  },
+  "theme": {
+    "primary": "#D99B26",
+    "canvas": "#FAF8F4"
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "veritas_compliance_peer",
+        "front_man": "veritas_auditor",
+        "aliases": [
+          "veritas_compliance_peer",
+          "veritas_auditor"
+        ],
+        "url": "veritas_compliance_peer"
+      }
+    ],
+    "imports": [],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": false,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  },
+  "actions": {
+    "version": 1,
+    "module": "./bridge/bridge-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "inspect_compliance_catalog",
+      "check_clause_matrix"
+    ]
+  }
+}

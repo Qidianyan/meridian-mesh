@@ -1,0 +1,19 @@
+{
+  "slug": "meridian-mesh",
+  "word": "Meridian Mesh",
+  "fontCss": "../../public/fonts/space-grotesk.css",
+  "wordCss": "font-family:'Space Grotesk',system-ui,sans-serif;font-weight:700;letter-spacing:-0.03em",
+  "mark": "<svg viewBox='0 0 64 64' fill='none'><rect x='6' y='6' width='52' height='52' stroke='var(--a)' stroke-width='3'/><path d='M32 6V58M6 32H58' stroke='var(--a)' stroke-width='2.2'/><path d='M32 6C20 14 20 50 32 58C44 50 44 14 32 6Z' stroke='var(--a)' stroke-width='2.6'/><rect x='25' y='25' width='14' height='14' fill='var(--b)'/><circle cx='50' cy='14' r='4' fill='var(--c)'/></svg>",
+  "markScale": 0.68,
+  "icons": {
+    "default": { "bg": "#FAF8F4", "a": "#1E1B18", "b": "#C94A29", "c": "#D99B26" },
+    "dark": { "bg": "#1E1B18", "a": "#FAF8F4", "b": "#C94A29", "c": "#D99B26" },
+    "tinted": { "bg": "#2B2723", "a": "#E5DFD5", "b": "#FFFFFF", "c": "#BFB8AD" }
+  },
+  "ink": { "a": "#1E1B18", "b": "#C94A29", "c": "#D99B26", "wordColor": "#1E1B18" },
+  "white": { "a": "#FAF8F4", "b": "#C94A29", "c": "#D99B26", "wordColor": "#FAF8F4" },
+  "sheetBg": "#F1EDE4",
+  "darkTile": "#1E1B18",
+  "swatches": ["#FAF8F4", "#F1EDE4", "#1E1B18", "#5E564D", "#C94A29", "#D99B26", "#3D6B52", "#DCD6CB"],
+  "note": "Geometric meridian and latitude grid inside an architectural frame. The terracotta center block marks the visitor-owned browser trust boundary; the ochre corner coordinate marks a verified federated peer origin. Zero AI clichés."
+}
