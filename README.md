@@ -55,7 +55,7 @@ Then open:
 ### Verification Commands
 
 ```bash
-# TypeScript strict check + 21 Vitest & Playwright cross-origin browser tests + static build
+# TypeScript strict check + 23 Vitest & Playwright cross-origin browser tests + static build
 npm run typecheck && npm test && npm run build
 
 # Official Open Agentic Web check_partner.mjs validation on BOTH nodes over CORS
