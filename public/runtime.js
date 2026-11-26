@@ -207,6 +207,16 @@ function parsePeerNetworkUrl(rawRef, baseUrl) {
     isHttpsOrLoopback
   };
 }
+function safeOriginList(entries) {
+  const out = /* @__PURE__ */ new Set();
+  for (const item of entries ?? []) {
+    try {
+      out.add(new URL(item).origin);
+    } catch {
+    }
+  }
+  return out;
+}
 function isPeerAllowedByPolicy(peerUrl, callerOrigin, manifest, runtimeAllowedOrigins = /* @__PURE__ */ new Set()) {
   let parsed;
   try {
@@ -224,7 +234,7 @@ function isPeerAllowedByPolicy(peerUrl, callerOrigin, manifest, runtimeAllowedOr
       reason: `Plain HTTP peer '${parsed.origin}' is blocked outside loopback hosts (MVP Profile 0.3 \xA73.2).`
     };
   }
-  const denied = new Set((manifest.peer_policy?.deny_origins ?? []).map((o) => new URL(o).origin));
+  const denied = safeOriginList(manifest.peer_policy?.deny_origins);
   if (denied.has(parsed.origin)) {
     return {
       allowed: false,
@@ -237,7 +247,7 @@ function isPeerAllowedByPolicy(peerUrl, callerOrigin, manifest, runtimeAllowedOr
   if (manifest.peer_policy?.mode === "open") {
     return { allowed: true, reason: "Allowed under open peer_policy (subject to visitor consent)." };
   }
-  const allowlist = new Set((manifest.allowed_peers ?? []).map((o) => new URL(o).origin));
+  const allowlist = safeOriginList(manifest.allowed_peers);
   if (allowlist.has(parsed.origin) || runtimeAllowedOrigins.has(parsed.origin)) {
     return { allowed: true, reason: "Origin matched allowed_peers policy." };
   }
@@ -347,7 +357,16 @@ var ExecutionBudget = class {
   peerCounts = /* @__PURE__ */ new Map();
   unknownWriteIds = /* @__PURE__ */ new Set();
   constructor(limits = {}, now = Date.now()) {
-    this.limits = { ...DEFAULT_BUDGET_LIMITS, ...limits };
+    const merged = { ...DEFAULT_BUDGET_LIMITS, ...limits };
+    const positiveInt = (val, fallback) => Number.isFinite(val) && val > 0 ? Math.floor(val) : fallback;
+    this.limits = {
+      maxSteps: positiveInt(merged.maxSteps, DEFAULT_BUDGET_LIMITS.maxSteps),
+      maxCompositionDepth: positiveInt(merged.maxCompositionDepth, DEFAULT_BUDGET_LIMITS.maxCompositionDepth),
+      maxAgentCalls: positiveInt(merged.maxAgentCalls, DEFAULT_BUDGET_LIMITS.maxAgentCalls),
+      maxRemoteCalls: positiveInt(merged.maxRemoteCalls, DEFAULT_BUDGET_LIMITS.maxRemoteCalls),
+      maxCallsPerPeer: positiveInt(merged.maxCallsPerPeer, DEFAULT_BUDGET_LIMITS.maxCallsPerPeer),
+      maxExecutionMs: positiveInt(merged.maxExecutionMs, DEFAULT_BUDGET_LIMITS.maxExecutionMs)
+    };
     this.startedAt = now;
   }
   checkDeadline(now = Date.now()) {
@@ -522,11 +541,23 @@ function loadInferenceProfile(storage) {
     return { ...DEFAULT_INFERENCE_PROFILE };
   }
 }
+function sanitizeRouterUrl(raw) {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return DEFAULT_INFERENCE_PROFILE.baseUrl;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return trimmed;
+    }
+  } catch {
+  }
+  return DEFAULT_INFERENCE_PROFILE.baseUrl;
+}
 function saveInferenceProfile(profile, storage) {
   const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : void 0);
   const sanitized = {
     mode: profile.mode,
-    baseUrl: profile.baseUrl.trim().replace(/\/+$/, "") || DEFAULT_INFERENCE_PROFILE.baseUrl,
+    baseUrl: sanitizeRouterUrl(profile.baseUrl),
     model: profile.model.trim() || DEFAULT_INFERENCE_PROFILE.model,
     apiKey: profile.apiKey.trim(),
     maxTokens: Math.max(128, Math.min(8192, Math.round(profile.maxTokens || 1024)))
@@ -565,7 +596,7 @@ function maskApiKey(key) {
   if (trimmed.length <= 8) return "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
   return `${trimmed.slice(0, 4)}\u2022\u2022\u2022\u2022${trimmed.slice(-4)}`;
 }
-function evaluateDeterministicClauses(intent, peerOrigin) {
+function evaluateDeterministicClauses(intent, peerOrigin, peerNetworkName = "veritas_compliance_peer") {
   const lowered = intent.toLowerCase();
   const findings = [
     {
@@ -573,7 +604,7 @@ function evaluateDeterministicClauses(intent, peerOrigin) {
       framework: "Open Agentic Web MVP 0.3",
       title: "Exact network resolution & pre-contact visitor consent",
       status: "PASS",
-      evidence: `Peer origin ${peerOrigin} was contacted only after explicit visitor approval; network name matched veritas_compliance_peer exactly.`
+      evidence: `Peer origin ${peerOrigin} was contacted only after explicit visitor approval; network name matched ${peerNetworkName} exactly.`
     },
     {
       clauseId: "OAW-MVP03-4.1",
@@ -654,7 +685,8 @@ ${params.findings.map((f) => `- [${f.status}] ${f.clauseId} (${f.framework}): ${
       "Content-Type": "application/json",
       Authorization: `Bearer ${params.profile.apiKey}`
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(2e4) : void 0
   });
   const log = {
     id: `net-${Date.now()}-llm`,
@@ -1118,7 +1150,22 @@ var MeridianMeshEngine = class {
         errorMessage: msg
       };
     }
-    const peerManifest = JSON.parse(peerManifestText);
+    let peerManifest;
+    try {
+      peerManifest = JSON.parse(peerManifestText);
+    } catch (err) {
+      const msg = `Peer manifest at ${peerManifestUrl} is not valid JSON (fail closed): ${err instanceof Error ? err.message : String(err)}`;
+      return {
+        status: "error",
+        proposal,
+        steps,
+        findings: [],
+        summaryText: msg,
+        receipt: null,
+        networkLogs,
+        errorMessage: msg
+      };
+    }
     const peerManifestCheck = validateManifest(peerManifest);
     if (!peerManifestCheck.valid) {
       const msg = `Peer manifest rejected: ${peerManifestCheck.errors.join("; ")}`;
@@ -1148,7 +1195,22 @@ var MeridianMeshEngine = class {
       };
     }
     const peerNetworkUrl = new URL(exactEntry.hocon, `${parsedPeer.siteBase}/`).href;
-    const peerNetworkResp = await this.fetchImpl(peerNetworkUrl, buildPeerPublicFetchInit());
+    let peerNetworkResp;
+    try {
+      peerNetworkResp = await this.fetchImpl(peerNetworkUrl, buildPeerPublicFetchInit());
+    } catch (err) {
+      const msg = `Peer network fetch failed (${peerNetworkUrl}): ${err instanceof Error ? err.message : String(err)}`;
+      return {
+        status: "error",
+        proposal,
+        steps,
+        findings: [],
+        summaryText: msg,
+        receipt: null,
+        networkLogs,
+        errorMessage: msg
+      };
+    }
     const peerNetworkText = await peerNetworkResp.text();
     const peerNetworkSha256 = await sha256Hex(peerNetworkText);
     networkLogs.push({
@@ -1177,7 +1239,22 @@ var MeridianMeshEngine = class {
         errorMessage: msg
       };
     }
-    const rawPeerNetwork = JSON.parse(peerNetworkText);
+    let rawPeerNetwork;
+    try {
+      rawPeerNetwork = JSON.parse(peerNetworkText);
+    } catch (err) {
+      const msg = `Peer network artifact at ${peerNetworkUrl} is not valid JSON (fail closed): ${err instanceof Error ? err.message : String(err)}`;
+      return {
+        status: "error",
+        proposal,
+        steps,
+        findings: [],
+        summaryText: msg,
+        receipt: null,
+        networkLogs,
+        errorMessage: msg
+      };
+    }
     const peerValidation = validateNetworkDefinition(rawPeerNetwork);
     if (!peerValidation.valid) {
       const msg = `Peer network failed schema validation before execution: ${peerValidation.errors.join("; ")}`;
@@ -1215,7 +1292,7 @@ var MeridianMeshEngine = class {
     budget.consumeAgentCall();
     budget.consumeStep();
     budget.consumeAgentCall();
-    const findings = evaluateDeterministicClauses(proposal.intent, parsedPeer.origin);
+    const findings = evaluateDeterministicClauses(proposal.intent, parsedPeer.origin, parsedPeer.networkName);
     const verdictId = `VERITAS-${peerNetworkSha256.slice(0, 8).toUpperCase()}`;
     const callerFrontSpec = caller.network.tools.find((t) => t.name === caller.manifest.networks[0].front_man);
     const upstreamFiltered = filterUpstreamSlyData(
@@ -1448,7 +1525,13 @@ var MeridianMeshEngine = class {
     }
     const manifestText = await manifestResp.text();
     const manifestSha256 = await sha256Hex(manifestText);
-    const manifest = JSON.parse(manifestText);
+    let manifest;
+    try {
+      manifest = JSON.parse(manifestText);
+    } catch (err) {
+      errors.push(`Manifest at ${manifestUrl} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false, targetUrl: parsed.url, origin: parsed.origin, networkName: parsed.networkName, corsHeader, manifestSha256, errors };
+    }
     const mCheck = validateManifest(manifest);
     errors.push(...mCheck.errors);
     const exact = findExactManifestNetwork(manifest, parsed.networkName);
@@ -1457,14 +1540,26 @@ var MeridianMeshEngine = class {
       return { ok: false, targetUrl: parsed.url, origin: parsed.origin, networkName: parsed.networkName, corsHeader, manifestSha256, errors };
     }
     const netUrl = new URL(exact.hocon, `${parsed.siteBase}/`).href;
-    const netResp = await this.fetchImpl(netUrl, buildPeerPublicFetchInit());
+    let netResp;
+    try {
+      netResp = await this.fetchImpl(netUrl, buildPeerPublicFetchInit());
+    } catch (err) {
+      errors.push(`Network file fetch failed (${netUrl}): ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false, targetUrl: parsed.url, origin: parsed.origin, networkName: parsed.networkName, corsHeader, manifestSha256, errors };
+    }
     if (!netResp.ok) {
       errors.push(`Network file ${netUrl} returned HTTP ${netResp.status}.`);
       return { ok: false, targetUrl: parsed.url, origin: parsed.origin, networkName: parsed.networkName, corsHeader, manifestSha256, errors };
     }
     const netText = await netResp.text();
     const networkSha256 = await sha256Hex(netText);
-    const netJson = JSON.parse(netText);
+    let netJson;
+    try {
+      netJson = JSON.parse(netText);
+    } catch (err) {
+      errors.push(`Network file ${netUrl} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false, targetUrl: parsed.url, origin: parsed.origin, networkName: parsed.networkName, corsHeader, manifestSha256, networkSha256, errors };
+    }
     const netReport = validateNetworkDefinition(netJson);
     errors.push(...netReport.errors);
     return {

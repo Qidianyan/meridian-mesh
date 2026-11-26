@@ -84,13 +84,23 @@ describe('Playwright Cross-Origin E2E — Meridian Hub <-> Veritas Peer', () => 
       'SHA-256 verified cleanly'
     );
 
+    // Irreversible local site action confirmation <dialog> for exporting receipt JSON
+    await page.click('[data-testid="export-receipt-btn"]');
+    await page.waitForSelector('dialog[open][data-testid="export-confirm-dialog"]');
+    await page.click('[data-testid="confirm-export-btn"]');
+    expect(await page.textContent('[data-testid="export-receipt-status"]')).toContain(
+      'Exported verifiable receipt'
+    );
+
     expect(errors).toEqual([]);
     await page.close();
   }, 30_000);
 
-  it('opens Protocol & BYOK drawers, auto-detects Otari EU gateway, and clears stored keys', async () => {
+  it('opens Protocol & BYOK drawers, supports Escape close, discards unsaved draft on reopen, and survives malformed ?peer param', async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await page.goto(`${hubOrigin}/`, { waitUntil: 'networkidle' });
+    // Malformed ?peer= URL must never crash initial render
+    await page.goto(`${hubOrigin}/?peer=http://%5Binvalid`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="orchestration-proposal"]');
 
     await page.click('[data-testid="open-protocol-drawer"]');
     await page.waitForSelector('[data-testid="protocol-drawer"]');
@@ -98,10 +108,18 @@ describe('Playwright Cross-Origin E2E — Meridian Hub <-> Veritas Peer', () => 
     expect(await page.textContent('[data-testid="protocol-json-viewer"]')).toContain(
       'meridian_research_hub'
     );
-    await page.click('[data-testid="close-protocol-drawer"]');
+    await page.keyboard.press('Escape');
+    expect(await page.locator('[data-testid="protocol-drawer"]').count()).toBe(0);
 
     await page.click('[data-testid="open-inference-drawer"]');
     await page.waitForSelector('[data-testid="inference-drawer"]');
+    // Type unsaved key, press Escape, reopen -> unsaved draft must be discarded!
+    await page.fill('[data-testid="byok-key-input"]', 'otk_v1_eu_unsaved_draft');
+    await page.keyboard.press('Escape');
+    await page.click('[data-testid="open-inference-drawer"]');
+    expect(await page.inputValue('[data-testid="byok-key-input"]')).toBe('');
+
+    // Now test real save & clear
     await page.fill('[data-testid="byok-key-input"]', 'otk_v1_eu_sample_key_9999');
     expect(await page.inputValue('[data-testid="byok-baseurl-input"]')).toBe(
       'https://eu.api.otari.ai/api/v1'

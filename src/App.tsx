@@ -22,31 +22,36 @@ import type {
   TrustBoundaryConsentRequest,
 } from './runtime/types';
 
+import { parsePeerNetworkUrl } from './runtime/validator';
+
+function getValidInitialPeerParam(): string | null {
+  if (typeof window === 'undefined') return null;
+  const raw = new URLSearchParams(window.location.search).get('peer')?.trim();
+  if (!raw) return null;
+  try {
+    return parsePeerNetworkUrl(raw, window.location.href).url;
+  } catch {
+    return null;
+  }
+}
+
 export function App() {
+  const initialPeer = useMemo(() => getValidInitialPeerParam(), []);
   const engineRef = useRef<MeridianMeshEngine | null>(null);
   if (!engineRef.current) {
-    const initialPeerParam =
-      typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('peer') : null;
-    engineRef.current = new MeridianMeshEngine({ peerUrlOverride: initialPeerParam });
+    engineRef.current = new MeridianMeshEngine({ peerUrlOverride: initialPeer });
   }
+  const inFlightRef = useRef(false);
 
   const [callerNode, setCallerNode] = useState<LoadedCallerNode | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const [inferenceProfile, setInferenceProfile] = useState<InferenceProfile>(() => loadInferenceProfile());
   const [intentInput, setIntentInput] = useState(INTENT_PRESETS[0].intent);
   const [peerMode, setPeerMode] = useState<'cohosted' | 'cross-origin' | 'custom'>(() => {
-    if (typeof window !== 'undefined') {
-      const p = new URLSearchParams(window.location.search).get('peer');
-      if (p) return p.includes('localhost:4174') ? 'cross-origin' : 'custom';
-    }
+    if (initialPeer) return initialPeer.includes('localhost:4174') ? 'cross-origin' : 'custom';
     return 'cohosted';
   });
-  const [customPeerUrl, setCustomPeerUrl] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return new URLSearchParams(window.location.search).get('peer') ?? '';
-    }
-    return '';
-  });
+  const [customPeerUrl, setCustomPeerUrl] = useState<string>(() => initialPeer ?? '');
 
   const [proposal, setProposal] = useState<OrchestrationProposal | null>(null);
   const [consentRequest, setConsentRequest] = useState<TrustBoundaryConsentRequest | null>(null);
@@ -122,6 +127,8 @@ export function App() {
 
   const runWithDecision = useCallback(
     async (activeProposal: OrchestrationProposal, decision: ConsentDecision) => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
       const engine = engineRef.current!;
       setIsRunning(true);
       setExportStatusMessage(null);
@@ -131,6 +138,7 @@ export function App() {
         setNetworkLogs((prev) => [...prev, ...result.networkLogs]);
         setSessionTrustRevision((v) => v + 1);
       } finally {
+        inFlightRef.current = false;
         setIsRunning(false);
       }
     },
@@ -138,6 +146,7 @@ export function App() {
   );
 
   const handleReviewAndRun = () => {
+    if (inFlightRef.current || isRunning) return;
     const engine = engineRef.current!;
     if (!proposal) return;
     if (engine.isOriginSessionTrusted(proposal.peerOrigin)) {

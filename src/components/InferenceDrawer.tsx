@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { detectProviderPresetFromKey, maskApiKey } from '../runtime/inference';
 import type { InferenceMode, InferenceProfile } from '../runtime/types';
 
@@ -19,6 +19,21 @@ export function InferenceDrawer({
 }: InferenceDrawerProps) {
   const [draft, setDraft] = useState<InferenceProfile>(profile);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) {
+      setDraft(profile);
+      setStatusNote(null);
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, profile]);
 
   if (!open) return null;
 

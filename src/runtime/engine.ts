@@ -543,7 +543,23 @@ export class MeridianMeshEngine {
       };
     }
 
-    const peerManifest = JSON.parse(peerManifestText) as AgentManifest;
+    let peerManifest: AgentManifest;
+    try {
+      peerManifest = JSON.parse(peerManifestText) as AgentManifest;
+    } catch (err) {
+      const msg = `Peer manifest at ${peerManifestUrl} is not valid JSON (fail closed): ${err instanceof Error ? err.message : String(err)}`;
+      return {
+        status: 'error',
+        proposal,
+        steps,
+        findings: [],
+        summaryText: msg,
+        receipt: null,
+        networkLogs,
+        errorMessage: msg,
+      };
+    }
+
     const peerManifestCheck = validateManifest(peerManifest);
     if (!peerManifestCheck.valid) {
       const msg = `Peer manifest rejected: ${peerManifestCheck.errors.join('; ')}`;
@@ -575,7 +591,22 @@ export class MeridianMeshEngine {
     }
 
     const peerNetworkUrl = new URL(exactEntry.hocon, `${parsedPeer.siteBase}/`).href;
-    const peerNetworkResp = await this.fetchImpl(peerNetworkUrl, buildPeerPublicFetchInit());
+    let peerNetworkResp: Response;
+    try {
+      peerNetworkResp = await this.fetchImpl(peerNetworkUrl, buildPeerPublicFetchInit());
+    } catch (err) {
+      const msg = `Peer network fetch failed (${peerNetworkUrl}): ${err instanceof Error ? err.message : String(err)}`;
+      return {
+        status: 'error',
+        proposal,
+        steps,
+        findings: [],
+        summaryText: msg,
+        receipt: null,
+        networkLogs,
+        errorMessage: msg,
+      };
+    }
     const peerNetworkText = await peerNetworkResp.text();
     const peerNetworkSha256 = await sha256Hex(peerNetworkText);
     networkLogs.push({
@@ -606,7 +637,22 @@ export class MeridianMeshEngine {
       };
     }
 
-    const rawPeerNetwork = JSON.parse(peerNetworkText) as AgentNetworkDefinition;
+    let rawPeerNetwork: AgentNetworkDefinition;
+    try {
+      rawPeerNetwork = JSON.parse(peerNetworkText) as AgentNetworkDefinition;
+    } catch (err) {
+      const msg = `Peer network artifact at ${peerNetworkUrl} is not valid JSON (fail closed): ${err instanceof Error ? err.message : String(err)}`;
+      return {
+        status: 'error',
+        proposal,
+        steps,
+        findings: [],
+        summaryText: msg,
+        receipt: null,
+        networkLogs,
+        errorMessage: msg,
+      };
+    }
     const peerValidation = validateNetworkDefinition(rawPeerNetwork);
     if (!peerValidation.valid) {
       const msg = `Peer network failed schema validation before execution: ${peerValidation.errors.join('; ')}`;
@@ -648,7 +694,7 @@ export class MeridianMeshEngine {
     budget.consumeStep();
     budget.consumeAgentCall();
 
-    const findings = evaluateDeterministicClauses(proposal.intent, parsedPeer.origin);
+    const findings = evaluateDeterministicClauses(proposal.intent, parsedPeer.origin, parsedPeer.networkName);
     const verdictId = `VERITAS-${peerNetworkSha256.slice(0, 8).toUpperCase()}`;
 
     // Verify upstream sly_data return filter
@@ -905,7 +951,13 @@ export class MeridianMeshEngine {
 
     const manifestText = await manifestResp.text();
     const manifestSha256 = await sha256Hex(manifestText);
-    const manifest = JSON.parse(manifestText) as AgentManifest;
+    let manifest: AgentManifest;
+    try {
+      manifest = JSON.parse(manifestText) as AgentManifest;
+    } catch (err) {
+      errors.push(`Manifest at ${manifestUrl} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false, targetUrl: parsed.url, origin: parsed.origin, networkName: parsed.networkName, corsHeader, manifestSha256, errors };
+    }
     const mCheck = validateManifest(manifest);
     errors.push(...mCheck.errors);
 
@@ -916,14 +968,26 @@ export class MeridianMeshEngine {
     }
 
     const netUrl = new URL(exact.hocon, `${parsed.siteBase}/`).href;
-    const netResp = await this.fetchImpl(netUrl, buildPeerPublicFetchInit());
+    let netResp: Response;
+    try {
+      netResp = await this.fetchImpl(netUrl, buildPeerPublicFetchInit());
+    } catch (err) {
+      errors.push(`Network file fetch failed (${netUrl}): ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false, targetUrl: parsed.url, origin: parsed.origin, networkName: parsed.networkName, corsHeader, manifestSha256, errors };
+    }
     if (!netResp.ok) {
       errors.push(`Network file ${netUrl} returned HTTP ${netResp.status}.`);
       return { ok: false, targetUrl: parsed.url, origin: parsed.origin, networkName: parsed.networkName, corsHeader, manifestSha256, errors };
     }
     const netText = await netResp.text();
     const networkSha256 = await sha256Hex(netText);
-    const netJson = JSON.parse(netText) as AgentNetworkDefinition;
+    let netJson: AgentNetworkDefinition;
+    try {
+      netJson = JSON.parse(netText) as AgentNetworkDefinition;
+    } catch (err) {
+      errors.push(`Network file ${netUrl} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false, targetUrl: parsed.url, origin: parsed.origin, networkName: parsed.networkName, corsHeader, manifestSha256, networkSha256, errors };
+    }
     const netReport = validateNetworkDefinition(netJson);
     errors.push(...netReport.errors);
 

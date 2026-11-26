@@ -33,7 +33,17 @@ export class ExecutionBudget {
   private readonly unknownWriteIds = new Set<string>();
 
   constructor(limits: Partial<BudgetLimits> = {}, now = Date.now()) {
-    this.limits = { ...DEFAULT_BUDGET_LIMITS, ...limits };
+    const merged = { ...DEFAULT_BUDGET_LIMITS, ...limits };
+    const positiveInt = (val: number, fallback: number) =>
+      Number.isFinite(val) && val > 0 ? Math.floor(val) : fallback;
+    this.limits = {
+      maxSteps: positiveInt(merged.maxSteps, DEFAULT_BUDGET_LIMITS.maxSteps),
+      maxCompositionDepth: positiveInt(merged.maxCompositionDepth, DEFAULT_BUDGET_LIMITS.maxCompositionDepth),
+      maxAgentCalls: positiveInt(merged.maxAgentCalls, DEFAULT_BUDGET_LIMITS.maxAgentCalls),
+      maxRemoteCalls: positiveInt(merged.maxRemoteCalls, DEFAULT_BUDGET_LIMITS.maxRemoteCalls),
+      maxCallsPerPeer: positiveInt(merged.maxCallsPerPeer, DEFAULT_BUDGET_LIMITS.maxCallsPerPeer),
+      maxExecutionMs: positiveInt(merged.maxExecutionMs, DEFAULT_BUDGET_LIMITS.maxExecutionMs),
+    };
     this.startedAt = now;
   }
 

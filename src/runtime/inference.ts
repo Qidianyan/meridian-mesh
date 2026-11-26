@@ -85,6 +85,20 @@ export function loadInferenceProfile(storage?: Pick<Storage, 'getItem'>): Infere
   }
 }
 
+function sanitizeRouterUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return DEFAULT_INFERENCE_PROFILE.baseUrl;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed;
+    }
+  } catch {
+    // Fallback cleanly to default router if invalid URL provided.
+  }
+  return DEFAULT_INFERENCE_PROFILE.baseUrl;
+}
+
 export function saveInferenceProfile(
   profile: InferenceProfile,
   storage?: Pick<Storage, 'setItem'>
@@ -92,7 +106,7 @@ export function saveInferenceProfile(
   const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
   const sanitized: InferenceProfile = {
     mode: profile.mode,
-    baseUrl: profile.baseUrl.trim().replace(/\/+$/, '') || DEFAULT_INFERENCE_PROFILE.baseUrl,
+    baseUrl: sanitizeRouterUrl(profile.baseUrl),
     model: profile.model.trim() || DEFAULT_INFERENCE_PROFILE.model,
     apiKey: profile.apiKey.trim(),
     maxTokens: Math.max(128, Math.min(8192, Math.round(profile.maxTokens || 1024))),
@@ -153,7 +167,11 @@ export function maskApiKey(key: string): string {
   return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
 }
 
-export function evaluateDeterministicClauses(intent: string, peerOrigin: string): ComplianceFinding[] {
+export function evaluateDeterministicClauses(
+  intent: string,
+  peerOrigin: string,
+  peerNetworkName = 'veritas_compliance_peer'
+): ComplianceFinding[] {
   const lowered = intent.toLowerCase();
   const findings: ComplianceFinding[] = [
     {
@@ -161,7 +179,7 @@ export function evaluateDeterministicClauses(intent: string, peerOrigin: string)
       framework: 'Open Agentic Web MVP 0.3',
       title: 'Exact network resolution & pre-contact visitor consent',
       status: 'PASS',
-      evidence: `Peer origin ${peerOrigin} was contacted only after explicit visitor approval; network name matched veritas_compliance_peer exactly.`,
+      evidence: `Peer origin ${peerOrigin} was contacted only after explicit visitor approval; network name matched ${peerNetworkName} exactly.`,
     },
     {
       clauseId: 'OAW-MVP03-4.1',
@@ -255,6 +273,9 @@ export async function runLiveByokSynthesis(params: {
       Authorization: `Bearer ${params.profile.apiKey}`,
     },
     body: JSON.stringify(body),
+    signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(20_000)
+      : undefined,
   });
 
   const log: NetworkLogEntry = {

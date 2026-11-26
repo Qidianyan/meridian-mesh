@@ -3,6 +3,14 @@ import type { LoadedCallerNode } from '../runtime/engine';
 import type { OrchestrationProposal } from '../runtime/types';
 import { BoundaryShieldIcon } from './MeridianMark';
 
+function safePeerHost(rawUrl: string): string {
+  try {
+    return new URL(rawUrl, 'http://localhost').host;
+  } catch {
+    return rawUrl.slice(0, 32);
+  }
+}
+
 export interface IntentPreset {
   id: string;
   label: string;
@@ -176,7 +184,7 @@ export function IntentProposalStage({
                 <option value="cross-origin">Cross-Origin Peer (localhost:4174)</option>
                 {customPeerUrl && (
                   <option value="custom">
-                    Cross-Origin Peer ({new URL(customPeerUrl, 'http://localhost').host})
+                    Cross-Origin Peer ({safePeerHost(customPeerUrl)})
                   </option>
                 )}
               </select>

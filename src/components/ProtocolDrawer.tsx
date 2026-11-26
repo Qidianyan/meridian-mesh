@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CustomPeerInspection, LoadedCallerNode } from '../runtime/engine';
 import type { AgentManifest, AgentNetworkDefinition, NetworkLogEntry } from '../runtime/types';
 
@@ -32,6 +32,17 @@ export function ProtocolDrawer({
   const [probeUrl, setProbeUrl] = useState('http://localhost:4174/veritas_compliance_peer');
   const [inspection, setInspection] = useState<CustomPeerInspection | null>(null);
   const [inspecting, setInspecting] = useState(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open]);
 
   if (!open) return null;
 

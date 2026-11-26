@@ -261,6 +261,18 @@ export function parsePeerNetworkUrl(rawRef: string, baseUrl: string): ParsedPeer
   };
 }
 
+function safeOriginList(entries?: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const item of entries ?? []) {
+    try {
+      out.add(new URL(item).origin);
+    } catch {
+      // Ignore malformed origin entries cleanly rather than crashing policy checks.
+    }
+  }
+  return out;
+}
+
 export function isPeerAllowedByPolicy(
   peerUrl: string,
   callerOrigin: string,
@@ -286,7 +298,7 @@ export function isPeerAllowedByPolicy(
     };
   }
 
-  const denied = new Set((manifest.peer_policy?.deny_origins ?? []).map((o) => new URL(o).origin));
+  const denied = safeOriginList(manifest.peer_policy?.deny_origins);
   if (denied.has(parsed.origin)) {
     return {
       allowed: false,
@@ -302,7 +314,7 @@ export function isPeerAllowedByPolicy(
     return { allowed: true, reason: 'Allowed under open peer_policy (subject to visitor consent).' };
   }
 
-  const allowlist = new Set((manifest.allowed_peers ?? []).map((o) => new URL(o).origin));
+  const allowlist = safeOriginList(manifest.allowed_peers);
   if (allowlist.has(parsed.origin) || runtimeAllowedOrigins.has(parsed.origin)) {
     return { allowed: true, reason: 'Origin matched allowed_peers policy.' };
   }

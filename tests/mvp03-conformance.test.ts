@@ -386,4 +386,79 @@ describe('MVP Profile 0.3 — Live Dual-Origin CORS Runtime Interop', () => {
       await peerServer.close();
     }
   });
+
+  it('fails closed cleanly on corrupted HTML/non-JSON peer responses and malformed policy origins', async () => {
+    const manifestWithBadOrigins: AgentManifest = {
+      brand: 'Test Hub',
+      networks: [
+        { name: 'test_hub', front_man: 'front', hocon: './net.json' },
+      ],
+      llm_router: { base_url: 'https://api.otari.ai/api/v1' },
+      allowed_peers: ['not-a-valid-origin', 'https://good-peer.example'],
+      peer_policy: { mode: 'closed', deny_origins: [':::broken:::'] },
+    };
+    expect(
+      isPeerAllowedByPolicy('https://good-peer.example/net', 'https://caller.example', manifestWithBadOrigins).allowed
+    ).toBe(true);
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/agent-manifest.json') && url.includes('127.0.0.1:4173')) {
+        return new Response(readFileSync(path.join(PUBLIC_DIR, 'agent-manifest.json'), 'utf8'), { status: 200 });
+      }
+      if (url.endsWith('/meridian_research_hub.network.json')) {
+        return new Response(readFileSync(path.join(PUBLIC_DIR, 'meridian_research_hub.network.json'), 'utf8'), { status: 200 });
+      }
+      if (url.endsWith('/links.json')) {
+        return new Response(readFileSync(path.join(PUBLIC_DIR, 'links.json'), 'utf8'), { status: 200 });
+      }
+      // Return non-JSON HTML error page from peer
+      return new Response('<html><body>502 Bad Gateway</body></html>', { status: 200 });
+    };
+
+    const engine = new MeridianMeshEngine({
+      baseUrl: 'http://127.0.0.1:4173/',
+      fetchImpl: fakeFetch,
+      peerUrlOverride: 'https://broken-peer.example/bad_net',
+    });
+    await engine.loadCallerNode();
+    const proposal = engine.compileProposal('Check broken peer JSON handling', DEFAULT_INFERENCE_PROFILE);
+    const outcome = await engine.executeProposal(proposal, 'allow-once', DEFAULT_INFERENCE_PROFILE);
+    expect(outcome.status).toBe('error');
+    expect(outcome.errorMessage).toContain('not valid JSON');
+
+    const inspection = await engine.inspectCustomPeerUrl('https://broken-peer.example/bad_net');
+    expect(inspection.ok).toBe(false);
+    expect(inspection.errors.some((e) => e.includes('not valid JSON'))).toBe(true);
+  });
+
+  it('registers and executes real public site-actions.js and Veritas bridge-actions.js modules', async () => {
+    const siteMod = await import('../public/site-actions.js');
+    const siteRegistry = new Map<string, { effect: string; execute: (a: Record<string, unknown>) => Promise<Record<string, unknown>> }>();
+    siteMod.registerActions({
+      register(def: { name: string; effect: string; execute: (a: Record<string, unknown>) => Promise<Record<string, unknown>> }) {
+        siteRegistry.set(def.name, def);
+      },
+    });
+    expect(siteRegistry.has('get_mesh_directory')).toBe(true);
+    expect(siteRegistry.get('export_audit_receipt')?.effect).toBe('irreversible');
+    const digestRes = await siteRegistry.get('verify_manifest_digest')!.execute({
+      artifactName: 'agent-manifest.json',
+      payload: '{"ok":true}',
+    });
+    expect(String(digestRes.sha256)).toHaveLength(64);
+
+    const peerBridgeMod = await import('../public/peers/veritas/bridge/bridge-actions.js');
+    const peerRegistry = new Map<string, { effect: string; execute: (a: Record<string, unknown>) => Promise<Record<string, unknown>> }>();
+    peerBridgeMod.registerActions({
+      register(def: { name: string; effect: string; execute: (a: Record<string, unknown>) => Promise<Record<string, unknown>> }) {
+        peerRegistry.set(def.name, def);
+      },
+    });
+    const matrixRes = await peerRegistry.get('check_clause_matrix')!.execute({
+      claims: 'EU AI Act Art. 50 transparency disclosure',
+    });
+    expect(matrixRes.ok).toBe(true);
+    expect(Number(matrixRes.evaluatedCount)).toBeGreaterThanOrEqual(4);
+  });
 });
