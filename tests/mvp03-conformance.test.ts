@@ -1111,6 +1111,35 @@ describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, P
     );
     expect(badDigest.status).toBe('INVALID_SCHEMA');
     expect(badDigest.message).toContain('64-character');
+
+    const uppercaseDigest = await verifyImportedReceiptJson(
+      JSON.stringify({ ...receipt, canonicalSha256: receipt.canonicalSha256.toUpperCase() })
+    );
+    expect(uppercaseDigest.status).toBe('INVALID_SCHEMA');
+
+    const arrayBudget = await verifyImportedReceiptJson(
+      JSON.stringify({ ...receipt, budget: [] })
+    );
+    expect(arrayBudget.status).toBe('INVALID_SCHEMA');
+
+    // Canonicalize round-trip stays consistent when optional fields are explicitly undefined
+    const { canonicalSha256: _oldDigest, ...unsignedReceipt } = receipt;
+    const receiptWithUndefined = await createVerifiableReceipt({
+      ...unsignedReceipt,
+      findings: [
+        {
+          clauseId: 'TEST-1',
+          framework: 'OAW 0.3',
+          title: 'Optional field test',
+          status: 'PASS',
+          evidence: 'ok',
+          sourcePeer: undefined,
+        },
+      ],
+    });
+    const roundTrip = await verifyImportedReceiptJson(JSON.stringify(receiptWithUndefined));
+    expect(roundTrip.ok).toBe(true);
+    expect(roundTrip.status).toBe('VERIFIED');
   });
 
   it('builds a real Web Crypto-backed offline tampered sample receipt that reliably reports TAMPERED', async () => {
@@ -1205,5 +1234,19 @@ describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, P
     );
     expect(errorHtml).toContain('Blocked Fail-Closed');
     expect(errorHtml).toContain('GATE 1 · BLOCKED');
+
+    // Empty allowlist must truthfully display deny-all instead of falling back to hardcoded keys
+    const denyAllHtml = renderToStaticMarkup(
+      createElement(FederatedTopologyDiagram, {
+        ...baseProps,
+        veritasKeys: [],
+        kestrelKeys: [],
+        status: 'idle',
+        variant: 'drawer',
+      })
+    );
+    expect(denyAllHtml).toContain('none (deny-all)');
+    expect(denyAllHtml).not.toContain('audit_scope');
+    expect(denyAllHtml).toContain('drawer-topology-svg-mobile');
   });
 });

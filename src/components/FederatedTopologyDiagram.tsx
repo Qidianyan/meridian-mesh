@@ -150,16 +150,16 @@ export function FederatedTopologyDiagram({
   const g1 = gateVisual(hop1Status);
   const g2 = gateVisual(hop2Status);
   const rcpt = receiptVisual(status);
-  const vKey1 = veritasKeys[0] ?? 'audit_scope';
-  const vKey2 = veritasKeys[1] ?? 'jurisdiction';
-  const kKey1 = kestrelKeys[0] ?? 'artifact_hash';
-  const kKey2 = kestrelKeys[1] ?? 'sbom_format';
+  const vKey1 = veritasKeys.length === 0 ? 'none (deny-all)' : veritasKeys[0];
+  const vKey2 = veritasKeys.length > 1 ? veritasKeys[1] : '';
+  const kKey1 = kestrelKeys.length === 0 ? 'none (deny-all)' : kestrelKeys[0];
+  const kKey2 = kestrelKeys.length > 1 ? kestrelKeys[1] : '';
   const digestText = receiptDigest ? `${receiptDigest.slice(0, 14)}…` : 'Not sealed yet';
   const statusLabel = statusPillLabel(status, activeHop);
 
   const horizontalSvg = (
     <svg
-      className={variant === 'workbench' ? 'topology-svg topology-svg-desktop' : 'topology-svg'}
+      className="topology-svg topology-svg-desktop"
       viewBox="0 0 1120 172"
       role="img"
       aria-label={`3-node federated trust boundary architecture: ${statusLabel}`}
@@ -434,7 +434,7 @@ export function FederatedTopologyDiagram({
       viewBox="0 0 340 468"
       role="img"
       aria-label={`Mobile 3-node federated trust boundary flow: ${statusLabel}`}
-      data-testid="federated-topology-svg-mobile"
+      data-testid={variant === 'workbench' ? 'federated-topology-svg-mobile' : 'drawer-topology-svg-mobile'}
     >
       <rect x="0" y="0" width="340" height="468" fill="#FAF8F4" />
 
@@ -456,7 +456,7 @@ export function FederatedTopologyDiagram({
         GATE 1 · {g1.label}
       </text>
       <text x="36" y="122" fill="#1E1B18" fontSize="10.5" fontFamily="IBM Plex Mono, monospace">
-        allow: {vKey1}, {vKey2}
+        allow: {veritasKeys.length > 0 ? veritasKeys.join(', ') : 'none (deny-all)'}
       </text>
 
       <line x1="170" y1="132" x2="170" y2="148" stroke="#1E1B18" strokeWidth="1.5" />
@@ -479,7 +479,7 @@ export function FederatedTopologyDiagram({
         GATE 2 · {g2.label}
       </text>
       <text x="36" y="258" fill="#1E1B18" fontSize="10.5" fontFamily="IBM Plex Mono, monospace">
-        allow: {kKey1}, {kKey2}
+        allow: {kestrelKeys.length > 0 ? kestrelKeys.join(', ') : 'none (deny-all)'}
       </text>
 
       <line x1="170" y1="268" x2="170" y2="284" stroke="#1E1B18" strokeWidth="1.5" />
@@ -519,6 +519,7 @@ export function FederatedTopologyDiagram({
         data-topology-status={status}
       >
         {horizontalSvg}
+        {verticalMobileSvg}
       </div>
     );
   }

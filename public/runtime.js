@@ -461,8 +461,10 @@ var ExecutionBudget = class {
 // src/runtime/receipt.ts
 function canonicalize(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map((item) => canonicalize(item)).join(",")}]`;
-  const entries = Object.entries(value).sort(([a], [b]) => a.localeCompare(b));
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => item === void 0 ? "null" : canonicalize(item)).join(",")}]`;
+  }
+  const entries = Object.entries(value).filter(([, v]) => v !== void 0).sort(([a], [b]) => a.localeCompare(b));
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalize(v)}`).join(",")}}`;
 }
 async function sha256Hex(input) {
@@ -471,10 +473,11 @@ async function sha256Hex(input) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 async function createVerifiableReceipt(payload) {
-  const canonical = canonicalize(payload);
+  const { canonicalSha256: _discarded, ...unsigned } = payload;
+  const canonical = canonicalize(unsigned);
   const canonicalSha256 = await sha256Hex(canonical);
   return {
-    ...payload,
+    ...unsigned,
     canonicalSha256
   };
 }
@@ -618,14 +621,14 @@ async function verifyImportedReceiptJson(rawJson) {
     };
   }
   const digest = String(record.canonicalSha256);
-  if (!/^[a-f0-9]{64}$/i.test(digest)) {
+  if (!/^[a-f0-9]{64}$/.test(digest)) {
     return {
       ok: false,
       status: "INVALID_SCHEMA",
       message: "Field canonicalSha256 must be a 64-character lowercase hexadecimal SHA-256 digest."
     };
   }
-  if (!Array.isArray(record.findings) || !Array.isArray(record.hopReceipts) || typeof record.budget !== "object" || !record.budget) {
+  if (!Array.isArray(record.findings) || !Array.isArray(record.hopReceipts) || typeof record.budget !== "object" || !record.budget || Array.isArray(record.budget)) {
     return {
       ok: false,
       status: "INVALID_SCHEMA",

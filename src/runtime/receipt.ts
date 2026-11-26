@@ -2,8 +2,12 @@ import type { ImportedReceiptVerificationResult, VerifiableReceipt } from './typ
 
 function canonicalize(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map((item) => canonicalize(item)).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? 'null' : canonicalize(item))).join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalize(v)}`).join(',')}}`;
 }
 
@@ -16,10 +20,11 @@ export async function sha256Hex(input: string): Promise<string> {
 export async function createVerifiableReceipt(
   payload: Omit<VerifiableReceipt, 'canonicalSha256'>
 ): Promise<VerifiableReceipt> {
-  const canonical = canonicalize(payload);
+  const { canonicalSha256: _discarded, ...unsigned } = payload as Partial<VerifiableReceipt>;
+  const canonical = canonicalize(unsigned);
   const canonicalSha256 = await sha256Hex(canonical);
   return {
-    ...payload,
+    ...(unsigned as Omit<VerifiableReceipt, 'canonicalSha256'>),
     canonicalSha256,
   };
 }
@@ -196,7 +201,7 @@ export async function verifyImportedReceiptJson(
   }
 
   const digest = String(record.canonicalSha256);
-  if (!/^[a-f0-9]{64}$/i.test(digest)) {
+  if (!/^[a-f0-9]{64}$/.test(digest)) {
     return {
       ok: false,
       status: 'INVALID_SCHEMA',
@@ -204,7 +209,13 @@ export async function verifyImportedReceiptJson(
     };
   }
 
-  if (!Array.isArray(record.findings) || !Array.isArray(record.hopReceipts) || typeof record.budget !== 'object' || !record.budget) {
+  if (
+    !Array.isArray(record.findings) ||
+    !Array.isArray(record.hopReceipts) ||
+    typeof record.budget !== 'object' ||
+    !record.budget ||
+    Array.isArray(record.budget)
+  ) {
     return {
       ok: false,
       status: 'INVALID_SCHEMA',

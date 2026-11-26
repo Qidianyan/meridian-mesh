@@ -271,6 +271,7 @@ export function App() {
   }, [consentRequest, outcome]);
 
   const hop2Status = useMemo(() => {
+    if (consentRequest?.hopIndex === 1) return 'pending' as const;
     if (consentRequest?.hopIndex === 2) return 'prompting' as const;
     const h2 = outcome?.receipt?.hopReceipts.find((h) => h.hopIndex === 2);
     if (h2) return h2.status;
