@@ -1,20 +1,33 @@
 {
   "name": "Meridian Research Hub",
-  "description": "Open Agentic Web MVP Profile 0.3 browser-native research and compliance orchestration mesh with explicit visitor trust boundaries and verifiable SHA-256 receipts.",
-  "version": "0.3.0",
+  "description": "Open Agentic Web MVP Profile 0.3 browser-native 3-node compliance & provenance orchestration hub with explicit per-hop visitor trust boundaries, destination-scoped sly_data firewall, ECDSA P-256 delegation receipts, and Live Spec Auditor.",
+  "url": "./",
+  "version": "0.3.1",
+  "provider": {
+    "organization": "Meridian Mesh Open Agentic Web Project"
+  },
   "capabilities": {
     "streaming": true,
     "browserNativeExecution": true,
     "peerComposition": true,
-    "slyDataFirewall": true
+    "slyDataFirewall": true,
+    "ecdsaP256Receipts": true,
+    "mcpClient": true
   },
   "defaultInputModes": ["text/plain", "application/json"],
   "defaultOutputModes": ["text/plain", "application/json"],
   "skills": [
     {
       "id": "meridian_research_hub",
-      "name": "Cross-Origin Research & Compliance Audit",
-      "description": "Decomposes audit intents, enforces sly_data boundaries, and coordinates visitor-approved checks with Veritas Compliance Peer."
+      "name": "Cross-Origin Research & Compliance Orchestration",
+      "description": "Decomposes audit intents, enforces destination-scoped sly_data boundaries, and coordinates visitor-approved multi-hop checks across Veritas Compliance Peer and Kestrel Provenance Peer.",
+      "tags": ["open-agentic-web", "mvp-0.3", "multi-hop", "trust-boundary"]
+    },
+    {
+      "id": "live_spec_auditor",
+      "name": "Open Agentic Web MVP 0.3 Live Spec Auditor",
+      "description": "Audits any live CORS-enabled Open Agentic Web site across 10 conformance, A2A Agent Card, sly_data, and prompt-injection checks in browser.",
+      "tags": ["conformance", "spec-auditor", "a2a", "security"]
     }
   ]
 }

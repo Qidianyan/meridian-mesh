@@ -1,22 +1,27 @@
 # Meridian Mesh
 
-**Browser-native Open Agentic Web (MVP Profile 0.3) 3-node multi-hop compliance & provenance mesh with live federated trust-boundary architecture, Live Spec Auditor, offline receipt verifier, and tamper-evident SHA-256 proofs.**
+**Zero-mock, browser-native Open Agentic Web (MVP Profile 0.3) 3-node multi-hop compliance & provenance mesh with cross-origin `iframe-ipc` bridges, `ECDSA-P256-SHA256` verifiable receipts, manifest `PeerPinGuard`, `Prompt-Injection Shield`, 10-check Spec Auditor, and Streamable HTTP `MCP 2025-06-18` support.**
 
-Meridian Mesh publishes **three** interoperable, static, CORS-enabled agentic sites — **Meridian Research Hub** (caller node), **Veritas Compliance Peer** (Hop 1 regulatory auditor), and **Kestrel Provenance Peer** (Hop 2 SLSA/SBOM attestor) — paired with a self-contained browser ES Module runtime (`runtime.js`) that orchestrates multi-hop agent graphs strictly inside the visitor's browser tab with zero backend required.
+Meridian Mesh publishes **three** interoperable CORS-enabled agentic sites — **Meridian Research Hub** (caller node), **Veritas Compliance Peer** (Hop 1 EU AI Act / NIST auditor), and **Kestrel Provenance Peer** (Hop 2 SLSA L2 / CycloneDX 1.6 attestor) — paired with a browser ES Module runtime (`runtime.js`) deployable either 100% statically (`_headers`) or via a single-command multi-stage Node 22 Docker container (`Dockerfile` + `render.yaml` with `/healthz`, `POST /mcp`, and `GET /ws/telemetry`).
 
 ## Core Capabilities
 
-- **Live Architectural 3-Node Federated Trust Boundary SVG (`FederatedTopologyDiagram.tsx`):** Custom zero-dependency Warm Bauhaus inline SVG diagram (`Meridian Hub [BYOK Locked] -> Gate 1 [audit_scope, jurisdiction] -> Veritas Peer -> Gate 2 [artifact_hash, sbom_format] -> Kestrel Peer -> Local SHA-256 Receipt`) reactive to live runtime states (`idle`, `awaiting-consent`, `verified`, `partial`, `declined`, `tampered`, `error`), with dedicated horizontal desktop and vertical mobile (`390px`) layouts.
-- **3-Origin Federated Multi-Hop Mesh (MVP Profile 0.3 Tenet 1):** All three nodes publish standalone `agent-manifest.json`, Neuro SAN-compatible `.network.json` definitions (with `commondefs.replacement_strings`, `allow.to_downstream.by_destination`, `to_upstream`, and `max_steps`), `links.json`, `.well-known/nsdeploy.json`, and origin-checked read-only action bridges (`bridge/action-bridge.html`).
-- **Per-Hop Trust Boundaries & Destination-Scoped `sly_data` Firewall (Tenet 2):** Compiles a pre-validated 3-node orchestration plan before touching any peer origin. Each remote hop (`Hop 1: Veritas`, `Hop 2: Kestrel`) opens an independent native HTML `<dialog>` disclosing destination origin, exact network name, bounded request preview (`<=140` chars), caller router lock, and destination-scoped private context allowlists:
+- **Live 3-Node Federated Trust Boundary SVG (`FederatedTopologyDiagram.tsx`):** Custom zero-dependency Warm Bauhaus inline SVG (`Meridian Hub [BYOK Locked] -> Gate 1 [audit_scope, jurisdiction] -> Veritas Peer -> Gate 2 [artifact_hash, sbom_format] -> Kestrel Peer -> Local ECDSA + SHA-256 Receipt`) synchronized in real time (`idle`, `awaiting-consent`, `verified`, `partial`, `declined`, `tampered`, `error`), with desktop horizontal (`1120×172`) and mobile vertical (`340×468`) variants.
+- **Genuine Cross-Origin `iframe-ipc` Action Bridges (`actionBridge.ts` & `public/bridge/`):** Executes real hidden peer `<iframe>` read actions (`Veritas` `check_clause_matrix`, `Kestrel` `verify_artifact_provenance`) with strict `event.origin === expectedOrigin` and `event.source === iframe.contentWindow` verification over `MessageChannel` / `postMessage` (plus CORS-verified headless fallback).
+- **Per-Hop Consent, Destination-Scoped `sly_data`, `PeerPinGuard` & `Prompt-Injection Shield`:**
   - **Veritas Compliance Peer** receives only `audit_scope, jurisdiction` (blocks `artifact_hash, sbom_format` and all caller secrets).
   - **Kestrel Provenance Peer** receives only `artifact_hash, sbom_format` (blocks `audit_scope, jurisdiction` and all caller secrets).
-  - Declining Hop 1 sends 0 requests to either peer (`DECLINED_FAIL_CLOSED`); declining Hop 2 sends 0 requests to Kestrel and seals a `PARTIAL_FAIL_CLOSED` receipt.
-- **Built-In Live Spec Auditor & Offline Receipt Verifier (`Protocol & Network` Drawer):**
-  - **Spec Auditor:** Audits any live Open Agentic Web site URL directly from the browser (`credentials: omit`, with one-click buttons for all 3 nodes) across 8 real-time MVP Profile 0.3 checks with remediation hints.
-  - **Verify Receipt:** Third-party auditors can paste any exported JSON receipt (or click `Load Current Receipt` / `Load Tampered Sample`) to independently recompute canonical Web Crypto `SHA-256` digests offline with zero server calls.
-- **Cryptographic Tamper Check & One-Click Compliance Reports:** Seals caller + multi-hop peer digests, per-hop consent, ignored peer routers, destination-scoped `sly_data` keys, multi-hop budgets (`7/12 steps · 2/3 remote · depth 2`), and 7 grounded findings into a canonical Web Crypto `SHA-256` receipt. Supports **Verify SHA-256**, **Simulate Tamper / Restore Sealed** (live-updating both receipt and SVG topology), **Export JSON** (irreversible `<dialog>` gate), and **Export Audit (`.md`)** (human-readable compliance & provenance report).
-- **Pluggable Inference & Zero-Key Sandbox (Tenet 3):** Runs end-to-end immediately with zero API key via the Deterministic Protocol Sandbox and supports Bring-Your-Own-Key (BYOK) via **Mozilla Otari** (auto-detecting US `otk_` and EU `otk_v1_eu_` gateways with explicit `max_tokens`) or any OpenAI-compatible router. Peer manifests can never override the caller's router or receive visitor keys.
+  - **`PeerPinGuard` (`pinGuard.ts`):** Pins peer manifest SHA-256 hashes across sessions (`meridian_mesh_peer_pins_v1`), auto-revokes cached session trust on `pin-drift`, and surfaces explicit pin-drift warnings inside `<dialog>` consent gates.
+  - **`Prompt-Injection Shield` (`injectionGuard.ts`):** Scans `.network.json` (`metadata`, `commondefs`, `tools[].instructions`, `tools[].function`) and A2A `agent-card.json` files for override/exfiltration/script/Bidi attacks (`INJ-001..005`) fail-closed before execution.
+- **Cryptographic `ECDSA-P256-SHA256` + `SHA-256` Receipts & Forged-Hash Detection (`receipt.ts`):**
+  - Seals canonical `SHA-256` digests, per-hop `delegationSignature` strings, and Web Crypto `ECDSA-P256-SHA256` signatures (`signerPublicKeyJwk`).
+  - Catches both 1-character mutations and **recomputed-digest forgeries** (`Simulate Tamper` and `Load Forged-Hash Sample`).
+  - Supports **Export JSON** (gated by an MVP 0.3 §3.1 irreversible-action `<dialog>` + non-retry guard) and **Export Audit (`.md`)**.
+- **Built-In Protocol Drawer (`ProtocolDrawer.tsx`):**
+  - **10-Check Live Spec Auditor:** Validates live Open Agentic Web origins over `credentials: omit` across 10 checks (including Prompt-Injection Hygiene and A2A `/.well-known/agent-card.json` discovery).
+  - **Live Streamable HTTP `MCP 2025-06-18` Probe (`mcpClient.ts`):** JSON-RPC 2.0 + SSE client (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`) with zero BYOK header forwarding and third-party consent gating.
+  - **Offline Receipt Verifier:** Re-verifies pasted JSON receipts (`SHA-256` + `ECDSA-P256-SHA256`) completely offline in browser Web Crypto.
+- **Pluggable Inference (`inference.ts` & `siteActions.ts`):** Runs zero-key with deterministic evidence-grounded compliance evaluation (`evaluateGroundedComplianceClauses()`) and supports multi-turn OpenAI function-calling (`website_*` tools) over **Mozilla Otari** US/EU or custom routers with cooperative `AbortController` timeouts.
 
 ## Public Protocol Artifacts (`dist/` & `public/`)
 
@@ -24,15 +29,16 @@ Meridian Mesh publishes **three** interoperable, static, CORS-enabled agentic si
 |---|---|---|
 | `agent-manifest.json` | Meridian Research Hub | Caller manifest, `peer_policy`, `allowed_peers`, `llm_router`, `actions` |
 | `meridian_research_hub.network.json` | Meridian Research Hub | 3-agent declarative Neuro SAN graph with 2 federated link slots + `by_destination` `sly_data` rules |
-| `links.json` | Meridian Research Hub | Default symbolic peer binding map (version 1) for Veritas & Kestrel |
+| `links.json` | Meridian Research Hub | Default symbolic peer binding map for Veritas & Kestrel |
 | `runtime.js` | Meridian Research Hub | Standalone importable ES Module browser runtime |
-| `.well-known/nsdeploy.json` & `agent-card.json` | Meridian Research Hub | Discovery & A2A Agent Card metadata |
-| `site-actions.js` & `bridge/action-bridge.html` | Meridian Research Hub | Same-origin actions (`read`, `irreversible`) & read-only bridge |
-| `peers/veritas/agent-manifest.json` & `veritas_compliance_peer.network.json` | Veritas Compliance Peer (Hop 1) | Independent callable compliance peer (`veritas_auditor` + `clause_checker`) + read-only bridge |
-| `peers/kestrel/agent-manifest.json` & `kestrel_provenance_peer.network.json` | Kestrel Provenance Peer (Hop 2) | Independent callable SLSA/SBOM provenance peer (`kestrel_attestor` + `sbom_verifier`) + read-only bridge |
-| `_headers` | Static hosts (Pages / Netlify) | `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers` on all public agent artifacts |
+| `.well-known/nsdeploy.json` & `.well-known/agent-card.json` | Meridian Research Hub | OAW discovery & A2A Agent Card metadata |
+| `site-actions.js` & `bridge/action-bridge.html` | Meridian Research Hub | Schema-validated same-origin actions (`read`, `irreversible`) & action bridge |
+| `peers/veritas/*` | Veritas Compliance Peer (Hop 1) | Manifest, network graph, A2A Agent Card, read-only action bridge |
+| `peers/kestrel/*` | Kestrel Provenance Peer (Hop 2) | Manifest, network graph, A2A Agent Card, read-only action bridge |
+| `_headers` | Static hosts (Pages / Netlify) | `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers` on public artifacts |
+| `Dockerfile`, `render.yaml`, `scripts/container-server.mjs` | Container / Render / Cloud | Multi-stage Alpine container serving `dist/`, `/healthz`, `POST /mcp`, and `GET /ws/telemetry` |
 
-## Quickstart
+## Quickstart & Deployment
 
 Requires Node.js 22+.
 
@@ -43,36 +49,44 @@ npm test
 npm run build
 ```
 
-### Run All 3 Nodes Live Across Three Distinct Origins
-
-Serve **Meridian Research Hub** (`http://127.0.0.1:4173`), **Veritas Compliance Peer** (`http://localhost:4174`), and **Kestrel Provenance Peer** (`http://127.0.0.1:4175`) with full CORS headers:
+### Option A: Serve All 3 Nodes Across 3 Distinct Local Origins (`npm run serve:mesh`)
 
 ```bash
 npm run serve:mesh
 ```
 
-Then open:
-
+Open:
 - Hub with co-hosted peers: `http://127.0.0.1:4173/`
-- Hub connected to 3 distinct CORS origins:  
+- Hub connected across 3 distinct CORS origins:  
   `http://127.0.0.1:4173/?peer=http%3A%2F%2Flocalhost%3A4174%2Fveritas_compliance_peer&kestrel=http%3A%2F%2F127.0.0.1%3A4175%2Fkestrel_provenance_peer`
-- Standalone Veritas Compliance Peer page: `http://localhost:4174/`
-- Standalone Kestrel Provenance Peer page: `http://127.0.0.1:4175/`
+- Veritas Compliance Peer: `http://localhost:4174/`
+- Kestrel Provenance Peer: `http://127.0.0.1:4175/`
 
-### Verification Commands
+### Option B: Container Server with `/healthz`, `/mcp`, and `/ws/telemetry`
 
 ```bash
-# TypeScript strict check + 45 Vitest & Playwright 3-origin cross-origin browser tests + static build
+npm run build && npm run serve:container
+# Or build & run with Docker (non-root user, port 8080):
+docker build -t meridian-mesh . && docker run -p 8080:8080 meridian-mesh
+```
+
+### Verification & Media Commands
+
+```bash
+# TypeScript check + 53 Vitest (45) & Chromium Playwright (8) tests + static build
 npm run typecheck && npm test && npm run build
 
-# Official Open Agentic Web check_partner.mjs validation across ALL 3 nodes over CORS (0 errors)
+# Official Open Agentic Web check_partner.mjs validation across all 3 origins (0 errors)
 npm run check:interop
 
 # Production dist/ 3-origin Playwright E2E verification
 npm run test:e2e
 
-# Record 1080p 30fps silent H.264 walkthrough MP4 from built dist/
+# Record <2-min (89.2s) 1080p 30fps silent H.264 walkthrough MP4 from built dist/
 npm run record:demo
+
+# Mux your own human voice recording (required per Devpost rules; zero AI TTS)
+node scripts/mux-human-narration.mjs --audio path/to/human-narration.wav
 ```
 
 ## License

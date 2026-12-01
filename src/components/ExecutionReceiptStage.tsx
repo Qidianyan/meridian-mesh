@@ -5,7 +5,14 @@ import type { ConformanceProbeResult, ExecutionOutcome } from '../runtime/types'
 interface ExecutionReceiptStageProps {
   outcome: ExecutionOutcome | null;
   probes: Record<string, ConformanceProbeResult>;
-  onRunProbe: (kind: 'denied-origin' | 'malformed-network' | 'composition-cycle' | 'budget-overflow') => void;
+  onRunProbe: (
+    kind:
+      | 'denied-origin'
+      | 'malformed-network'
+      | 'composition-cycle'
+      | 'budget-overflow'
+      | 'prompt-injection'
+  ) => void;
   onRequestExportReceipt: () => void;
   onExportMarkdownAudit: () => void;
   onTamperStateChange?: (tampered: boolean) => void;
@@ -35,7 +42,12 @@ export function formatPeerBadge(
 }
 
 const PROBE_CARDS: Array<{
-  kind: 'denied-origin' | 'malformed-network' | 'composition-cycle' | 'budget-overflow';
+  kind:
+    | 'denied-origin'
+    | 'malformed-network'
+    | 'composition-cycle'
+    | 'budget-overflow'
+    | 'prompt-injection';
   title: string;
   actionLabel: string;
   spec: string;
@@ -69,6 +81,13 @@ const PROBE_CARDS: Array<{
     spec: 'MVP 0.3 §3.1 & §6',
     desc: 'Exceeds maxRemoteCalls / maxCallsPerPeer budget limits on a single query.',
   },
+  {
+    kind: 'prompt-injection',
+    title: 'Injection shield',
+    actionLabel: 'Test injection shield',
+    spec: 'MVP 0.3 §5',
+    desc: 'Blocks rogue peer instructions attempting system override or BYOK key exfiltration.',
+  },
 ];
 
 export function ExecutionReceiptStage({
@@ -101,12 +120,12 @@ export function ExecutionReceiptStage({
     if (check.valid) {
       setVerifyState({
         kind: 'ok',
-        text: `SHA-256 verified cleanly in browser Web Crypto (${check.computed.slice(0, 16)}…). Zero tampering detected.`,
+        text: `SHA-256 & ECDSA P-256 verified cleanly in browser Web Crypto (${check.computed.slice(0, 14)}…). Zero tampering detected.`,
       });
     } else {
       setVerifyState({
         kind: 'tampered',
-        text: `Tamper detected · Digest mismatch (expected ${check.expected.slice(0, 12)}…, computed ${check.computed.slice(0, 12)}…).`,
+        text: `Tamper detected · ${check.reason ?? 'Digest mismatch'} (expected ${check.expected.slice(0, 12)}…, computed ${check.computed.slice(0, 12)}…).`,
       });
     }
   };
@@ -120,7 +139,7 @@ export function ExecutionReceiptStage({
       const check = await verifyReceiptIntegrity(tampered);
       setVerifyState({
         kind: 'tampered',
-        text: `Tamper detected · Digest mismatch! Altered verdictId to ${tampered.verdictId}: expected ${check.expected.slice(0, 12)}…, computed ${check.computed.slice(0, 12)}….`,
+        text: `Tamper detected · Digest & ECDSA mismatch! Altered verdictId to ${tampered.verdictId}: expected ${check.expected.slice(0, 12)}…, computed ${check.computed.slice(0, 12)}….`,
       });
     } else {
       setTamperedActive(false);
@@ -128,7 +147,7 @@ export function ExecutionReceiptStage({
       const check = await verifyReceiptIntegrity(outcome.receipt);
       setVerifyState({
         kind: 'ok',
-        text: `Sealed receipt restored · SHA-256 verified cleanly (${check.computed.slice(0, 16)}…). Zero tampering detected.`,
+        text: `Sealed receipt restored · SHA-256 & ECDSA P-256 verified cleanly (${check.computed.slice(0, 14)}…).`,
       });
     }
   };
@@ -249,11 +268,15 @@ export function ExecutionReceiptStage({
                   <dd className="mono">{activeReceipt.peerRouterIgnored}</dd>
                   <dt>BYOK key isolated</dt>
                   <dd>{activeReceipt.keyIsolationVerified ? 'Verified (Zero peer auth)' : 'Unverified'}</dd>
+                  <dt>ECDSA P-256 seal</dt>
+                  <dd className="mono" data-testid="receipt-ecdsa-key">
+                    {activeReceipt.signatureAlgorithm ?? 'unsigned'} · {activeReceipt.signerKeyFingerprint ?? 'n/a'}
+                  </dd>
                   {activeReceipt.hopReceipts.map((hop) => (
                     <div key={hop.hopIndex} style={{ display: 'contents' }}>
-                      <dt>Hop {hop.hopIndex} sly_data</dt>
+                      <dt>Hop {hop.hopIndex} boundary</dt>
                       <dd className="mono">
-                        {hop.slyDataForwardedKeys.join(', ') || 'none'} ({hop.status})
+                        {hop.slyDataForwardedKeys.join(', ') || 'none'} ({hop.bridgeTransport ?? hop.status})
                       </dd>
                     </div>
                   ))}

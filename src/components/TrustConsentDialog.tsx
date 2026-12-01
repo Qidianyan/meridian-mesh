@@ -63,6 +63,11 @@ export function TrustConsentDialog({ request, onDecide }: TrustConsentDialogProp
           </div>
 
           <div className="dialog-body">
+            {request.pinDriftWarning && (
+              <div className="verify-note tampered" role="alert" data-testid="pin-drift-warning">
+                <strong>Pin Guard Alert:</strong> {request.pinDriftWarning}
+              </div>
+            )}
             <div className="dialog-fact-grid">
               <div className="dialog-fact-row">
                 <span className="dialog-fact-label">Destination origin</span>

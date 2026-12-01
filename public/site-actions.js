@@ -17,7 +17,7 @@ export function registerActions(registry) {
         specProfile: 'worldwide-agentic-web/mvp-0.3',
         network: 'meridian_research_hub',
         frontAgent: 'meridian_orchestrator',
-        declaredPeers: ['veritas_compliance_peer'],
+        declaredPeers: ['veritas_compliance_peer', 'kestrel_provenance_peer'],
       };
     },
   });

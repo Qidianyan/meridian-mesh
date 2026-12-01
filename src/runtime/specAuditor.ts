@@ -1,6 +1,8 @@
+import { scanAgentCardForInjection, scanNetworkForInjection } from './injectionGuard';
 import { sha256Hex } from './receipt';
 import { buildPeerPublicFetchInit } from './slyData';
 import type {
+  AgentCardMetadata,
   AgentManifest,
   AgentNetworkDefinition,
   LinksMap,
@@ -36,7 +38,6 @@ function resolveSiteBaseAndNetwork(
 
   const segs = parsed.pathname.split('/').filter(Boolean);
   const last = segs[segs.length - 1] ?? '';
-  // Heuristic: if final segment contains no dot, treat as an exact network URL (<siteBase>/<networkName>)
   if (last && !last.includes('.')) {
     const siteBase = new URL('./', parsed).href.replace(/\/$/, '');
     return { targetUrl: cleanHref, siteBase, origin: parsed.origin, requestedNetwork: last };
@@ -47,7 +48,7 @@ function resolveSiteBaseAndNetwork(
 
 export async function runLiveSpecAudit(
   rawUrl: string,
-  options?: { baseUrl?: string; fetchImpl?: typeof fetch }
+  options?: { baseUrl?: string; fetchImpl?: typeof fetch; signal?: AbortSignal }
 ): Promise<LiveSpecAuditReport> {
   const auditedAt = new Date().toISOString();
   const fallbackBase =
@@ -55,6 +56,11 @@ export async function runLiveSpecAudit(
     (typeof window !== 'undefined' ? new URL('./', window.location.href).href : 'http://127.0.0.1:4173/');
   const fetchImpl = options?.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const items: LiveSpecAuditItem[] = [];
+
+  const withSignal = (): RequestInit => {
+    const baseInit = buildPeerPublicFetchInit();
+    return options?.signal ? { ...baseInit, signal: options.signal } : baseInit;
+  };
 
   let resolved: ReturnType<typeof resolveSiteBaseAndNetwork>;
   try {
@@ -86,7 +92,7 @@ export async function runLiveSpecAudit(
   const manifestUrl = `${resolved.siteBase}/agent-manifest.json`;
   let manifestResp: Response;
   try {
-    manifestResp = await fetchImpl(manifestUrl, buildPeerPublicFetchInit());
+    manifestResp = await fetchImpl(manifestUrl, withSignal());
   } catch (err) {
     items.push({
       id: 'MANIFEST_FETCH',
@@ -204,7 +210,6 @@ export async function runLiveSpecAudit(
       : 'Include non-empty networks[] with name, front_man, and hocon plus actions.version=1 if declaring actions.',
   });
 
-  // Select target network entry
   const entry = resolved.requestedNetwork
     ? findExactManifestNetwork(manifest, resolved.requestedNetwork)
     : manifest.networks?.[0] ?? null;
@@ -228,7 +233,7 @@ export async function runLiveSpecAudit(
   let parsedNetwork: AgentNetworkDefinition | null = null;
   const netUrl = new URL(entry.hocon, `${resolved.siteBase}/`).href;
   try {
-    const netResp = await fetchImpl(netUrl, buildPeerPublicFetchInit());
+    const netResp = await fetchImpl(netUrl, withSignal());
     const netText = await netResp.text();
     networkSha256 = await sha256Hex(netText);
     if (!netResp.ok) {
@@ -275,7 +280,7 @@ export async function runLiveSpecAudit(
 
   // 5. links.json check
   try {
-    const linksResp = await fetchImpl(`${resolved.siteBase}/links.json`, buildPeerPublicFetchInit());
+    const linksResp = await fetchImpl(`${resolved.siteBase}/links.json`, withSignal());
     if (linksResp.ok) {
       const linksDoc = (await linksResp.json()) as Partial<LinksMap>;
       const validVersion = linksDoc.version === 1 && typeof linksDoc.networks === 'object';
@@ -311,7 +316,7 @@ export async function runLiveSpecAudit(
     });
   }
 
-  // 6. sly_data boundary hygiene (flat downstream, per-destination downstream, and upstream)
+  // 6. sly_data boundary hygiene
   const hasWildcardSly = (parsedNetwork?.tools ?? []).some((a) => {
     const flatDown = a.allow?.to_downstream?.sly_data ?? [];
     const byDestDown = Object.values(a.allow?.to_downstream?.by_destination ?? {}).flat();
@@ -346,17 +351,17 @@ export async function runLiveSpecAudit(
     remediation: routerUrl ? undefined : 'Declare llm_router.base_url and byok_router in agent-manifest.json.',
   });
 
-  // 8. Discovery (.well-known) & Action Bridge check
+  // 8. Discovery (.well-known/nsdeploy.json) & Action Bridge check
   try {
     const wellKnownResp = await fetchImpl(
       `${resolved.siteBase}/.well-known/nsdeploy.json`,
-      buildPeerPublicFetchInit()
+      withSignal()
     );
     const bridgePath = manifest.actions?.bridge;
     let bridgeOk = true;
     if (bridgePath) {
       const bridgeUrl = new URL(bridgePath, `${resolved.siteBase}/`).href;
-      const bResp = await fetchImpl(bridgeUrl, buildPeerPublicFetchInit());
+      const bResp = await fetchImpl(bridgeUrl, withSignal());
       bridgeOk = bResp.ok;
     }
     items.push({
@@ -378,6 +383,83 @@ export async function runLiveSpecAudit(
       status: 'WARN',
       detail: 'Optional .well-known discovery or bridge probe failed over CORS.',
       remediation: 'Serve .well-known/nsdeploy.json and bridge/action-bridge.html with public GET access.',
+    });
+  }
+
+  // 9. Prompt-Injection Hygiene on Untrusted Peer Instructions (MVP 0.3 §5)
+  if (parsedNetwork) {
+    const inj = scanNetworkForInjection(parsedNetwork);
+    items.push({
+      id: 'PROMPT_INJECTION_HYGIENE',
+      check: 'Untrusted instruction prompt-injection shield',
+      specRef: 'MVP 0.3 §5',
+      status: inj.clean ? 'PASS' : 'FAIL',
+      detail: inj.clean
+        ? `Scanned ${inj.scannedFields} declarative instruction/schema field(s); 0 override or credential-exfiltration patterns.`
+        : `Blocked ${inj.findings.length} untrusted instruction hijack pattern(s): ${inj.findings.map((f) => `${f.ruleId}@${f.location}`).join(', ')}.`,
+      remediation: inj.clean
+        ? undefined
+        : 'Remove instruction-override, secret-exfiltration, or hidden Unicode directives from peer agent instructions.',
+    });
+  } else {
+    items.push({
+      id: 'PROMPT_INJECTION_HYGIENE',
+      check: 'Untrusted instruction prompt-injection shield',
+      specRef: 'MVP 0.3 §5',
+      status: 'FAIL',
+      detail: 'Cannot scan network instructions because .network.json could not be parsed.',
+      remediation: 'Publish a valid .network.json definition.',
+    });
+  }
+
+  // 10. A2A Agent Card Discovery (/.well-known/agent-card.json, MVP 0.3 §3.3 & §7)
+  try {
+    const cardResp = await fetchImpl(
+      `${resolved.siteBase}/.well-known/agent-card.json`,
+      withSignal()
+    );
+    if (cardResp.ok) {
+      const card = (await cardResp.json()) as Partial<AgentCardMetadata>;
+      const validCard =
+        typeof card.name === 'string' &&
+        card.name.trim().length > 0 &&
+        Array.isArray(card.skills) &&
+        card.skills.length > 0;
+      const cardInj = validCard ? scanAgentCardForInjection(card as AgentCardMetadata) : { clean: true, findings: [] };
+      items.push({
+        id: 'A2A_AGENT_CARD',
+        check: 'A2A Agent Card discovery (/.well-known/agent-card.json)',
+        specRef: 'MVP 0.3 §3.3 & §7',
+        status: validCard && cardInj.clean ? 'PASS' : !cardInj.clean ? 'FAIL' : 'WARN',
+        detail:
+          validCard && cardInj.clean
+            ? `Published A2A Agent Card "${card.name}" (${card.skills!.length} skill(s), v${card.version ?? '0.3'}).`
+            : !cardInj.clean
+              ? 'Unsafe injection directive detected inside A2A Agent Card.'
+              : 'agent-card.json present but missing name or skills[].',
+        remediation:
+          validCard && cardInj.clean
+            ? undefined
+            : 'Publish valid name, version, capabilities, and skills[] in /.well-known/agent-card.json.',
+      });
+    } else {
+      items.push({
+        id: 'A2A_AGENT_CARD',
+        check: 'A2A Agent Card discovery (/.well-known/agent-card.json)',
+        specRef: 'MVP 0.3 §3.3 & §7',
+        status: 'WARN',
+        detail: `/.well-known/agent-card.json returned HTTP ${cardResp.status} (optional A2A interoperability card).`,
+        remediation: 'Publish /.well-known/agent-card.json with Access-Control-Allow-Origin: * for A2A discovery.',
+      });
+    }
+  } catch {
+    items.push({
+      id: 'A2A_AGENT_CARD',
+      check: 'A2A Agent Card discovery (/.well-known/agent-card.json)',
+      specRef: 'MVP 0.3 §3.3 & §7',
+      status: 'WARN',
+      detail: 'Optional A2A /.well-known/agent-card.json unreachable over CORS.',
+      remediation: 'Serve /.well-known/agent-card.json with public CORS headers.',
     });
   }
 

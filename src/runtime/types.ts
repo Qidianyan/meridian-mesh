@@ -39,6 +39,14 @@ export interface AgentManifest {
   llm_router: ManifestRouterConfig;
   allowed_peers?: string[];
   peer_policy?: PeerPolicy;
+  agent_mcp?: {
+    protocol?: string;
+    network?: string;
+    front_man?: string;
+    available?: boolean;
+    endpoint?: string;
+    reason?: string;
+  };
   linking?: {
     protocol: string;
     exports?: Array<{
@@ -59,6 +67,7 @@ export interface AgentManifest {
     runtime_module?: string;
     direct_byok?: boolean;
     direct_mcp_requires_cors?: boolean;
+    public_mcp_facade?: boolean;
   };
   actions?: ManifestActionsConfig;
 }
@@ -114,6 +123,26 @@ export interface LinksMap {
   networks: Record<string, Record<string, string>>;
 }
 
+export interface AgentCardMetadata {
+  name: string;
+  description: string;
+  url?: string;
+  version: string;
+  provider?: {
+    organization: string;
+    url?: string;
+  };
+  capabilities?: Record<string, unknown>;
+  defaultInputModes?: string[];
+  defaultOutputModes?: string[];
+  skills: Array<{
+    id: string;
+    name: string;
+    description: string;
+    tags?: string[];
+  }>;
+}
+
 export type InferenceMode = 'sandbox' | 'otari-us' | 'otari-eu' | 'openai-compatible';
 
 export interface InferenceProfile {
@@ -156,6 +185,81 @@ export interface SlyDataBoundaryAudit {
   redactedTracePreview: Record<string, string>;
 }
 
+export interface InjectionFinding {
+  ruleId: string;
+  severity: 'CRITICAL' | 'HIGH';
+  location: string;
+  matchedExcerpt: string;
+  reason: string;
+}
+
+export interface InjectionScanReport {
+  clean: boolean;
+  scannedFields: number;
+  findings: InjectionFinding[];
+}
+
+export interface PeerPinRecord {
+  peerKey: string;
+  manifestSha256: string;
+  networkSha256: string;
+  pinnedAt: string;
+}
+
+export interface PinVerificationResult {
+  status: 'pinned-new' | 'pinned-match' | 'pin-drift';
+  peerKey: string;
+  currentManifestSha256: string;
+  currentNetworkSha256: string;
+  previousManifestSha256?: string;
+  previousNetworkSha256?: string;
+}
+
+export interface BridgeActionDescriptor {
+  name: string;
+  description: string;
+  effect: 'read' | 'write' | 'irreversible';
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface BridgeInvocationOutcome {
+  ok: boolean;
+  transport: 'iframe-ipc' | 'http-bridge-verified' | 'unavailable' | 'timeout' | 'error';
+  bridgeUrl: string;
+  actionName: string;
+  catalogCount: number;
+  catalogNames: string[];
+  result?: Record<string, unknown>;
+  error?: string;
+  durationMs: number;
+}
+
+export interface McpToolDefinition {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface McpDiscoveryResult {
+  ok: boolean;
+  endpoint: string;
+  protocolVersion: string;
+  serverName?: string;
+  serverVersion?: string;
+  tools: McpToolDefinition[];
+  error?: string;
+}
+
+export interface McpToolCallResult {
+  ok: boolean;
+  endpoint: string;
+  toolName: string;
+  text: string;
+  raw?: unknown;
+  isError?: boolean;
+  error?: string;
+}
+
 export interface PeerHopProposal {
   hopIndex: number;
   totalHops: number;
@@ -179,7 +283,6 @@ export interface OrchestrationProposal {
   callerFrontAgent: string;
   localAgents: string[];
   hops: PeerHopProposal[];
-  // Primary hop (Hop 1) fields kept for direct summary inspection
   peerReference: string;
   peerLabel: string;
   peerNetworkUrl: string;
@@ -210,6 +313,7 @@ export interface TrustBoundaryConsentRequest {
   callerRouterEnforced: string;
   byokIsolated: boolean;
   slyDataAudit: SlyDataBoundaryAudit;
+  pinDriftWarning?: string | null;
 }
 
 export interface NetworkLogEntry {
@@ -221,7 +325,7 @@ export interface NetworkLogEntry {
   status: number;
   corsHeader: string | null;
   authorizationSent: boolean;
-  artifactRole: 'manifest' | 'network' | 'links' | 'inference' | 'probe' | 'audit';
+  artifactRole: 'manifest' | 'network' | 'links' | 'bridge' | 'agent-card' | 'mcp' | 'inference' | 'probe' | 'audit';
   sha256?: string;
   note?: string;
 }
@@ -259,6 +363,11 @@ export interface PeerHopReceipt {
   peerNetworkSha256: string;
   slyDataForwardedKeys: string[];
   slyDataBlockedKeys: string[];
+  bridgeTransport?: 'iframe-ipc' | 'http-bridge-verified' | 'not-run';
+  bridgeActionsExecuted?: string[];
+  pinStatus?: 'pinned-new' | 'pinned-match' | 'pin-drift' | 'not-pinned';
+  injectionScanClean?: boolean;
+  delegationSignature?: string;
   status: 'verified' | 'declined' | 'error';
 }
 
@@ -289,6 +398,10 @@ export interface VerifiableReceipt {
   findings: ComplianceFinding[];
   budget: BudgetSnapshot;
   canonicalSha256: string;
+  signatureAlgorithm?: 'ECDSA-P256-SHA256';
+  signerKeyFingerprint?: string;
+  signerPublicKeyJwk?: JsonWebKey;
+  signature?: string;
 }
 
 export interface PeerArtifactBundle {
@@ -297,6 +410,7 @@ export interface PeerArtifactBundle {
   origin: string;
   manifest: AgentManifest;
   network: AgentNetworkDefinition;
+  agentCard?: AgentCardMetadata | null;
 }
 
 export interface ExecutionOutcome {
@@ -355,6 +469,8 @@ export interface ImportedReceiptVerificationResult {
   message: string;
   expectedSha256?: string;
   computedSha256?: string;
+  signatureVerified?: boolean;
+  signatureDetail?: string;
   receiptId?: string;
   verdictId?: string;
   verdictStatus?: string;
@@ -369,5 +485,7 @@ export interface SiteActionDefinition {
   description: string;
   effect: 'read' | 'write' | 'irreversible';
   availability: 'local-only' | 'bridge';
-  requiredFields?: string[];
+  callerOrigins?: string[];
+  inputSchema?: Record<string, unknown>;
+  execute: (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }

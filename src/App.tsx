@@ -196,7 +196,12 @@ export function App() {
   };
 
   const handleRunProbe = (
-    kind: 'denied-origin' | 'malformed-network' | 'composition-cycle' | 'budget-overflow'
+    kind:
+      | 'denied-origin'
+      | 'malformed-network'
+      | 'composition-cycle'
+      | 'budget-overflow'
+      | 'prompt-injection'
   ) => {
     const engine = engineRef.current!;
     const result = engine.runConformanceProbe(kind);
@@ -215,16 +220,24 @@ export function App() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const handleConfirmExportReceipt = () => {
+  const handleConfirmExportReceipt = async () => {
     setPendingExportReceiptId(null);
-    if (!outcome?.receipt) return;
+    if (!outcome?.receipt || !engineRef.current) return;
+    const actionRes = await engineRef.current.executeIrreversibleExportAction(
+      outcome.receipt,
+      async () => true
+    );
+    if (!actionRes.ok) {
+      setExportStatusMessage(actionRes.error ?? 'Irreversible export action was blocked.');
+      return;
+    }
     triggerBrowserDownload(
       JSON.stringify(outcome.receipt, null, 2),
       `${outcome.receipt.receiptId}.json`,
       'application/json'
     );
     setExportStatusMessage(
-      `Exported verifiable receipt ${outcome.receipt.receiptId}.json after visitor confirmation.`
+      `Exported verifiable ECDSA-signed receipt ${outcome.receipt.receiptId}.json via website_export_audit_receipt.`
     );
   };
 
@@ -373,7 +386,7 @@ export function App() {
       <ExportConfirmDialog
         receiptId={pendingExportReceiptId}
         digest={outcome?.receipt?.canonicalSha256 ?? ''}
-        onConfirm={handleConfirmExportReceipt}
+        onConfirm={() => void handleConfirmExportReceipt()}
         onCancel={() => setPendingExportReceiptId(null)}
       />
 
@@ -388,6 +401,7 @@ export function App() {
         veritasQuickUrl={veritasQuickUrl}
         kestrelQuickUrl={kestrelQuickUrl}
         onAuditLiveSite={(url) => engineRef.current!.auditLiveSite(url)}
+        onProbeMcpEndpoint={(url) => engineRef.current!.discoverMcpEndpoint(url)}
         onBindCustomPeer={handleBindCustomPeer}
       />
 

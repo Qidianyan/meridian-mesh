@@ -145,44 +145,50 @@ try {
   await page.click('[data-testid="export-audit-md-btn"]');
   await page.waitForTimeout(2600);
 
-  // Scene 6 (1:02 - 1:26): Protocol Drawer -> Live Spec Auditor (8/8 PASS) -> Offline Verify Receipt (VERIFIED + TAMPERED) -> Network & CORS
+  // Scene 6 (1:02 - 1:34): Protocol Drawer -> Live Spec Auditor (10/10 PASS) -> Offline Verify Receipt (VERIFIED + TAMPERED + FORGED-HASH ECDSA) -> Network & CORS
   await page.locator('[data-testid="open-protocol-drawer"]').hover();
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(500);
   await page.click('[data-testid="open-protocol-drawer"]');
   await page.waitForSelector('[data-testid="protocol-drawer"]');
-  await page.waitForTimeout(1800);
+  await page.waitForTimeout(1600);
 
   await page.click('[data-testid="tab-spec-auditor"]');
-  await page.waitForTimeout(1000);
+  await page.waitForTimeout(900);
   await page.click('[data-testid="audit-quick-kestrel"]');
   await page.waitForSelector('[data-testid="spec-audit-report"][data-overall-status="PASS"]');
-  await page.waitForTimeout(4800);
+  await page.waitForTimeout(4500);
 
   await page.click('[data-testid="tab-verify-receipt"]');
-  await page.waitForTimeout(1000);
+  await page.waitForTimeout(900);
   await page.click('[data-testid="load-current-receipt-btn"]');
   await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="VERIFIED"]');
-  await page.waitForTimeout(4200);
+  await page.waitForTimeout(3800);
 
   await page.click('[data-testid="load-tampered-sample-btn"]');
   await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="TAMPERED"]');
-  await page.waitForTimeout(4000);
+  await page.waitForTimeout(3200);
+
+  await page.click('[data-testid="load-forged-hash-sample-btn"]');
+  await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="TAMPERED"]');
+  await page.waitForTimeout(3800);
 
   await page.click('[data-testid="tab-network-log"]');
-  await page.waitForTimeout(3500);
+  await page.waitForTimeout(3200);
   await page.click('[data-testid="close-protocol-drawer"]');
-  await page.waitForTimeout(900);
+  await page.waitForTimeout(800);
 
-  // Scene 7 (1:26 - 1:34): Fail-Closed Conformance Probes & Closing Hold
+  // Scene 7 (1:34 - 1:46): Fail-Closed Conformance Probes (Denied Origin, Cycle Guard, Injection Shield) & Closing Hold
   const probesTop = await page.evaluate(() => {
     const el = document.querySelector('.probes-section');
     return el ? el.getBoundingClientRect().top + window.scrollY - 68 : 1600;
   });
   await smoothScrollTo(page, probesTop, 900);
-  await page.waitForTimeout(800);
+  await page.waitForTimeout(700);
   await page.click('[data-testid="run-probe-denied-origin"]');
-  await page.waitForTimeout(1300);
+  await page.waitForTimeout(1100);
   await page.click('[data-testid="run-probe-composition-cycle"]');
+  await page.waitForTimeout(1100);
+  await page.click('[data-testid="run-probe-prompt-injection"]');
   await page.waitForTimeout(3400);
 
   const video = page.video();

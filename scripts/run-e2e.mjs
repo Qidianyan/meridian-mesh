@@ -136,14 +136,18 @@ try {
     assert(c.lineCount === 1, `Peer cell wrapped onto ${c.lineCount} lines`);
   }
 
-  // 5. Verify live SHA-256 receipt integrity + Markdown audit export + conformance probe
+  // 5. Verify live SHA-256 + ECDSA receipt integrity + Markdown audit export + conformance probes
   await page.click('[data-testid="verify-receipt-btn"]');
   const verifyMsg = await page.textContent('[data-testid="verify-receipt-status"]');
-  assert(verifyMsg?.includes('SHA-256 verified cleanly'), `Receipt verification failed: ${verifyMsg}`);
+  assert(verifyMsg?.includes('verified cleanly'), `Receipt verification failed: ${verifyMsg}`);
 
   await page.click('[data-testid="run-probe-denied-origin"]');
   const probeMsg = await page.textContent('[data-testid="probe-result-denied-origin"]');
   assert(probeMsg?.includes('PASS'), `Expected PASS on denied-origin probe, got ${probeMsg}`);
+
+  await page.click('[data-testid="run-probe-prompt-injection"]');
+  const injProbeMsg = await page.textContent('[data-testid="probe-result-prompt-injection"]');
+  assert(injProbeMsg?.includes('PASS'), `Expected PASS on prompt-injection probe, got ${injProbeMsg}`);
 
   if (captureMode) {
     // Frame 03: Live 3-Node Federated SVG Topology (Verified) + Trace + Sticky Verified Receipt!
@@ -191,12 +195,14 @@ try {
   await page.click('[data-testid="audit-quick-kestrel"]');
   await page.waitForSelector('[data-testid="spec-audit-report"][data-overall-status="PASS"]');
   const auditSummary = await page.textContent('[data-testid="spec-audit-report"]');
-  assert(auditSummary?.includes('8 PASS / 0 WARN / 0 FAIL'), `Expected 8 PASS live audit, got ${auditSummary}`);
+  assert(auditSummary?.includes('10 PASS / 0 WARN / 0 FAIL'), `Expected 10 PASS live audit, got ${auditSummary}`);
 
   await page.click('[data-testid="tab-verify-receipt"]');
   await page.click('[data-testid="load-current-receipt-btn"]');
   await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="VERIFIED"]');
   await page.click('[data-testid="load-tampered-sample-btn"]');
+  await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="TAMPERED"]');
+  await page.click('[data-testid="load-forged-hash-sample-btn"]');
   await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="TAMPERED"]');
   await page.click('[data-testid="close-protocol-drawer"]');
 

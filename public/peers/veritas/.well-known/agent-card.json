@@ -1,0 +1,24 @@
+{
+  "name": "Veritas Compliance Peer",
+  "description": "Independent Open Agentic Web MVP Profile 0.3 peer node auditing EU AI Act Art. 50/53 transparency disclosures, NIST AI RMF governance controls, and browser trust-boundary conformance.",
+  "url": "./",
+  "version": "0.3.1",
+  "provider": {
+    "organization": "Veritas Compliance Peer Node"
+  },
+  "capabilities": {
+    "streaming": false,
+    "browserNativeExecution": true,
+    "actionBridge": true
+  },
+  "defaultInputModes": ["text/plain", "application/json"],
+  "defaultOutputModes": ["text/plain", "application/json"],
+  "skills": [
+    {
+      "id": "veritas_compliance_peer",
+      "name": "EU AI Act & OAW MVP 0.3 Clause Audit",
+      "description": "Evaluates EU AI Act Art. 50/53, NIST AI RMF, and MVP 0.3 trust-boundary clauses via CORS network artifacts and read-only action bridge.",
+      "tags": ["compliance", "eu-ai-act", "nist", "mvp-0.3"]
+    }
+  ]
+}

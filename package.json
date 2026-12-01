@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && vite build && node scripts/build-runtime-bundle.mjs",
     "preview": "vite preview --port 4173",
     "serve:mesh": "node scripts/serve-mesh.mjs",
+    "serve:container": "node scripts/container-server.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "node scripts/run-e2e.mjs",

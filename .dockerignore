@@ -1,0 +1,8 @@
+node_modules
+dist
+shots
+.design-lint
+.git
+*.log
+.DS_Store
+design/.preview

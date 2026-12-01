@@ -1,0 +1,24 @@
+{
+  "name": "Kestrel Provenance Peer",
+  "description": "Independent Open Agentic Web MVP Profile 0.3 supply-chain attestation peer verifying SLSA v1.0 provenance, CycloneDX/SPDX SBOM integrity, and SHA-256 artifact digests.",
+  "url": "./",
+  "version": "0.3.1",
+  "provider": {
+    "organization": "Kestrel Provenance Peer Node"
+  },
+  "capabilities": {
+    "streaming": false,
+    "browserNativeExecution": true,
+    "actionBridge": true
+  },
+  "defaultInputModes": ["text/plain", "application/json"],
+  "defaultOutputModes": ["text/plain", "application/json"],
+  "skills": [
+    {
+      "id": "kestrel_provenance_peer",
+      "name": "SLSA v1.0 & CycloneDX SBOM Attestation",
+      "description": "Verifies SLSA L2 build provenance and CycloneDX/SPDX SBOM manifests over CORS and read-only action bridge using strictly scoped artifact_hash and sbom_format context.",
+      "tags": ["provenance", "slsa", "sbom", "mvp-0.3"]
+    }
+  ]
+}

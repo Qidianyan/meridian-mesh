@@ -254,10 +254,16 @@ export function IntentProposalStage({
 
               <div>
                 <div className="sly-col-label peer">Trust boundary guarantees</div>
-                <ul className="permission-list">
-                  <li>Public CORS GET only (<span className="mono">credentials: omit</span>, zero BYOK key to peers)</li>
-                  <li>Each hop enforces isolated destination-scoped <span className="mono">sly_data</span> allowlists</li>
-                </ul>
+                <div className="guarantee-strip">
+                  <div className="guarantee-item">
+                    <span className="mono guarantee-tag">CORS + Bridge</span>
+                    <span>Public GET (<span className="mono">credentials: omit</span>) &amp; origin-checked read bridge; 0 BYOK keys sent</span>
+                  </div>
+                  <div className="guarantee-item">
+                    <span className="mono guarantee-tag">Pin + Shield</span>
+                    <span>Destination-scoped <span className="mono">sly_data</span>, SHA-256 pin guard &amp; prompt-injection shield</span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>

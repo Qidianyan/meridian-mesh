@@ -96,12 +96,18 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
     expect(
       veritasServer.requestLog.some((r) => r.path === '/veritas_compliance_peer.network.json')
     ).toBe(true);
+    expect(veritasServer.requestLog.some((r) => r.path === '/bridge/action-bridge.html')).toBe(true);
+    expect(veritasServer.requestLog.some((r) => r.path === '/bridge/bridge-actions.js')).toBe(true);
     expect(kestrelServer.requestLog.some((r) => r.path === '/agent-manifest.json')).toBe(true);
     expect(
       kestrelServer.requestLog.some((r) => r.path === '/kestrel_provenance_peer.network.json')
     ).toBe(true);
+    expect(kestrelServer.requestLog.some((r) => r.path === '/bridge/action-bridge.html')).toBe(true);
+    expect(kestrelServer.requestLog.some((r) => r.path === '/bridge/bridge-actions.js')).toBe(true);
     expect(veritasServer.requestLog.every((r) => !r.authorizationPresent)).toBe(true);
     expect(kestrelServer.requestLog.every((r) => !r.authorizationPresent)).toBe(true);
+    expect(await page.textContent('[data-testid="verifiable-receipt"]')).toContain('iframe-ipc');
+    expect(await page.textContent('[data-testid="receipt-ecdsa-key"]')).toContain('ECDSA-P256-SHA256');
 
     // 3. Live Web Crypto SHA-256 verification + Tamper Simulation + Restore Sealed
     await page.click('[data-testid="verify-receipt-btn"]');
@@ -112,7 +118,7 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
       'tampered'
     );
     expect(await page.textContent('[data-testid="verify-receipt-status"]')).toContain(
-      'Tamper detected · Digest mismatch'
+      'Tamper detected · Digest & ECDSA mismatch'
     );
     expect(await page.isDisabled('[data-testid="export-receipt-btn"]')).toBe(true);
 
@@ -125,7 +131,7 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
     await page.waitForSelector('dialog[open][data-testid="export-confirm-dialog"]');
     await page.click('[data-testid="confirm-export-btn"]');
     expect(await page.textContent('[data-testid="export-receipt-status"]')).toContain(
-      'Exported verifiable receipt'
+      'Exported verifiable ECDSA-signed receipt'
     );
 
     expect(errors).toEqual([]);
@@ -179,13 +185,13 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
     await page.waitForSelector(
       `[data-testid="spec-audit-report"][data-overall-status="PASS"][data-audited-origin="${kestrelServer.origin}"]`
     );
-    expect(await page.textContent('[data-testid="spec-audit-report"]')).toContain('8 PASS / 0 WARN / 0 FAIL');
+    expect(await page.textContent('[data-testid="spec-audit-report"]')).toContain('10 PASS / 0 WARN / 0 FAIL');
 
     await page.click('[data-testid="audit-quick-veritas"]');
     await page.waitForSelector(
       `[data-testid="spec-audit-report"][data-overall-status="PASS"][data-audited-origin="${veritasServer.origin}"]`
     );
-    expect(await page.textContent('[data-testid="spec-audit-report"]')).toContain('8 PASS / 0 WARN / 0 FAIL');
+    expect(await page.textContent('[data-testid="spec-audit-report"]')).toContain('10 PASS / 0 WARN / 0 FAIL');
 
     await page.click('[data-testid="tab-public-json"]');
     expect(await page.textContent('[data-testid="protocol-json-viewer"]')).toContain(
@@ -351,11 +357,45 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
     await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="TAMPERED"]');
     expect(await page.textContent('[data-testid="offline-verify-result"]')).toContain('Tamper detected');
 
-    // 3. Malformed JSON -> INVALID_JSON
+    // 3. Load Forged-Hash Sample -> ECDSA catches forged canonicalSha256!
+    await page.click('[data-testid="load-forged-hash-sample-btn"]');
+    await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="TAMPERED"]');
+    expect(await page.textContent('[data-testid="offline-verify-result"]')).toContain('ECDSA');
+
+    // 4. Malformed JSON -> INVALID_JSON
     await page.fill('[data-testid="verify-receipt-json-input"]', '{broken-json');
     await page.click('[data-testid="run-offline-verify-btn"]');
     await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="INVALID_JSON"]');
 
     await page.close();
   }, 25_000);
+
+  it('passes 8-viewport responsive layout check (320px-1920px) and Probe #5 prompt-injection shield', async () => {
+    const viewports = [
+      { width: 320, height: 720 },
+      { width: 375, height: 812 },
+      { width: 390, height: 844 },
+      { width: 768, height: 1024 },
+      { width: 1024, height: 768 },
+      { width: 1280, height: 800 },
+      { width: 1440, height: 900 },
+      { width: 1920, height: 1080 },
+    ];
+    const errors: string[] = [];
+    for (const vp of viewports) {
+      const p = await browser.newPage({ viewport: vp });
+      p.on('pageerror', (e) => errors.push(`${vp.width}px pageerror: ${e.message}`));
+      p.on('console', (m) => {
+        if (m.type() === 'error') errors.push(`${vp.width}px console: ${m.text()}`);
+      });
+      await p.goto(`${hubOrigin}/`, { waitUntil: 'networkidle' });
+      await p.waitForSelector('[data-testid="orchestration-proposal"]');
+      const overflow = await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      expect(overflow).toBe(false);
+      await p.click('[data-testid="run-probe-prompt-injection"]');
+      expect(await p.textContent('[data-testid="probe-result-prompt-injection"]')).toContain('PASS');
+      await p.close();
+    }
+    expect(errors).toEqual([]);
+  }, 35_000);
 });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LoadedCallerNode } from '../runtime/engine';
 import {
+  createForgedDigestReceiptCopy,
   createOfflineTamperedSampleReceipt,
   createTamperedReceiptCopy,
   verifyImportedReceiptJson,
@@ -8,6 +9,7 @@ import {
 import type {
   ImportedReceiptVerificationResult,
   LiveSpecAuditReport,
+  McpDiscoveryResult,
   NetworkLogEntry,
   PeerArtifactBundle,
   VerifiableReceipt,
@@ -28,6 +30,7 @@ interface ProtocolDrawerProps {
   veritasQuickUrl: string;
   kestrelQuickUrl: string;
   onAuditLiveSite: (url: string) => Promise<LiveSpecAuditReport>;
+  onProbeMcpEndpoint: (url: string) => Promise<McpDiscoveryResult>;
   onBindCustomPeer: (url: string) => void;
 }
 
@@ -44,6 +47,7 @@ export function ProtocolDrawer({
   veritasQuickUrl,
   kestrelQuickUrl,
   onAuditLiveSite,
+  onProbeMcpEndpoint,
   onBindCustomPeer,
 }: ProtocolDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>('topology');
@@ -51,6 +55,10 @@ export function ProtocolDrawer({
   const [auditUrl, setAuditUrl] = useState(veritasQuickUrl);
   const [auditReport, setAuditReport] = useState<LiveSpecAuditReport | null>(null);
   const [auditing, setAuditing] = useState(false);
+
+  const [mcpUrl, setMcpUrl] = useState(() => `${callerNode?.origin ?? ''}/mcp`);
+  const [mcpResult, setMcpResult] = useState<McpDiscoveryResult | null>(null);
+  const [probingMcp, setProbingMcp] = useState(false);
 
   const [receiptJsonInput, setReceiptJsonInput] = useState('');
   const [offlineResult, setOfflineResult] = useState<ImportedReceiptVerificationResult | null>(null);
@@ -62,6 +70,12 @@ export function ProtocolDrawer({
   useEffect(() => {
     setAuditUrl(veritasQuickUrl);
   }, [veritasQuickUrl]);
+
+  useEffect(() => {
+    if (callerNode?.origin) {
+      setMcpUrl(`${callerNode.origin}/mcp`);
+    }
+  }, [callerNode?.origin]);
 
   useEffect(() => {
     if (!open) return;
@@ -112,6 +126,26 @@ export function ProtocolDrawer({
     const formatted = JSON.stringify(tampered, null, 2);
     setReceiptJsonInput(formatted);
     await runOfflineVerify(formatted);
+  };
+
+  const handleLoadForgedHashSample = async () => {
+    const base = currentReceipt ?? (await createOfflineTamperedSampleReceipt());
+    const forged = await createForgedDigestReceiptCopy(base, 'FAILED_CLOSED');
+    const formatted = JSON.stringify(forged, null, 2);
+    setReceiptJsonInput(formatted);
+    await runOfflineVerify(formatted);
+  };
+
+  const handleRunMcpProbe = async () => {
+    const trimmed = mcpUrl.trim();
+    if (!trimmed) return;
+    setProbingMcp(true);
+    try {
+      const res = await onProbeMcpEndpoint(trimmed);
+      setMcpResult(res);
+    } finally {
+      setProbingMcp(false);
+    }
   };
 
   const veritasBundle = peerArtifacts.find((p) => p.networkName.includes('veritas')) ?? peerArtifacts[0];
@@ -227,7 +261,7 @@ export function ProtocolDrawer({
             <>
               <p className="field-hint">
                 Fetch any live Open Agentic Web site directly from your browser (<span className="mono">credentials: omit</span>)
-                and audit 8 MVP Profile 0.3 conformance checks in real time.
+                and audit 10 MVP Profile 0.3, A2A Agent Card, and prompt-injection checks in real time.
               </p>
 
               <div className="audit-quick-row" role="group" aria-label="Quick audit local mesh nodes">
@@ -337,14 +371,56 @@ export function ProtocolDrawer({
                   </ul>
                 </div>
               )}
+
+              <details className="mcp-probe-details">
+                <summary>Live Streamable HTTP MCP Endpoint Probe (JSON-RPC 2.0 · 2025-06-18)</summary>
+                <div className="mcp-probe-body">
+                  <div className="field-group">
+                    <label htmlFor="live-mcp-url" className="field-label">
+                      CORS-Enabled MCP Endpoint URL
+                    </label>
+                    <input
+                      id="live-mcp-url"
+                      className="field-input mono"
+                      type="url"
+                      value={mcpUrl}
+                      onChange={(e) => setMcpUrl(e.target.value)}
+                      placeholder="https://example.org/mcp"
+                      data-testid="mcp-probe-url-input"
+                    />
+                  </div>
+                  <div className="receipt-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={probingMcp}
+                      onClick={() => void handleRunMcpProbe()}
+                      data-testid="run-mcp-probe-btn"
+                    >
+                      {probingMcp ? 'Probing MCP…' : 'Probe MCP tools/list'}
+                    </button>
+                  </div>
+                  {mcpResult && (
+                    <div
+                      className={`verify-note ${mcpResult.ok ? '' : 'tampered'}`}
+                      role="status"
+                      data-testid="mcp-probe-result"
+                    >
+                      {mcpResult.ok
+                        ? `MCP ${mcpResult.protocolVersion} (${mcpResult.serverName ?? 'server'}) · ${mcpResult.tools.length} tool(s): ${mcpResult.tools.map((t) => t.name).join(', ') || 'none'}`
+                        : `MCP probe closed: ${mcpResult.error}`}
+                    </div>
+                  )}
+                </div>
+              </details>
             </>
           )}
 
           {tab === 'verify' && (
             <>
               <p className="field-hint">
-                Paste any exported Meridian Mesh receipt JSON to independently recompute its canonical{' '}
-                <span className="mono">SHA-256</span> digest offline inside your browser via Web Crypto.
+                Paste any exported Meridian Mesh receipt JSON to independently verify both its canonical{' '}
+                <span className="mono">SHA-256</span> digest and <span className="mono">ECDSA-P256-SHA256</span> signature offline in Web Crypto.
               </p>
 
               <div className="audit-quick-row" role="group" aria-label="Receipt verifier quick actions">
@@ -364,6 +440,14 @@ export function ProtocolDrawer({
                   data-testid="load-tampered-sample-btn"
                 >
                   Load Tampered Sample
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-tamper"
+                  onClick={() => void handleLoadForgedHashSample()}
+                  data-testid="load-forged-hash-sample-btn"
+                >
+                  Load Forged-Hash Sample
                 </button>
               </div>
 
@@ -422,6 +506,12 @@ export function ProtocolDrawer({
                       <dd className="mono">{offlineResult.expectedSha256}</dd>
                       <dt>Computed SHA-256</dt>
                       <dd className="mono">{offlineResult.computedSha256}</dd>
+                      {offlineResult.signatureDetail && (
+                        <>
+                          <dt>ECDSA P-256</dt>
+                          <dd className="mono">{offlineResult.signatureDetail}</dd>
+                        </>
+                      )}
                       {typeof offlineResult.federatedPeerCount === 'number' && (
                         <>
                           <dt>Federated peers</dt>
