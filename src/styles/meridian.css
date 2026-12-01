@@ -280,44 +280,44 @@ a {
 .workbench-shell {
   max-width: var(--container-max);
   margin: 0 auto;
-  padding: 20px 24px 56px;
+  padding: 14px 24px 48px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 14px;
 }
 
 .intent-header {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 16px 28px;
+  gap: 12px 24px;
   align-items: end;
-  padding-bottom: 16px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--border-grid);
 }
 
 .intent-title {
-  margin: 0 0 8px;
-  font-size: var(--text-display);
+  margin: 0 0 4px;
+  font-size: clamp(1.65rem, 2.5vw, 2.15rem);
   font-weight: 700;
-  line-height: 1.06;
+  line-height: 1.08;
   letter-spacing: -0.03em;
-  max-width: 24ch;
+  max-width: 26ch;
   text-wrap: balance;
 }
 
 .intent-lead {
   margin: 0;
-  font-size: var(--text-body);
+  font-size: var(--text-sm);
   color: var(--ink-muted);
-  max-width: 64ch;
+  max-width: 68ch;
   text-wrap: pretty;
 }
 
 .node-coordinates {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px 16px;
+  gap: 3px;
+  padding: 9px 14px;
   background-color: var(--bg-surface);
   border: 1px solid var(--border-grid);
   font-size: var(--text-sm);
@@ -364,9 +364,9 @@ a {
 .composer-textarea {
   border: 0;
   background: transparent;
-  padding: 12px 16px;
-  font-size: var(--text-body);
-  line-height: 1.45;
+  padding: 9px 14px;
+  font-size: var(--text-sm);
+  line-height: 1.4;
   min-width: 0;
   width: 100%;
   resize: none;
@@ -422,8 +422,8 @@ a {
   border-right: 1px solid var(--border-grid);
   background: transparent;
   text-align: left;
-  min-height: 44px;
-  padding: 8px 16px;
+  min-height: 38px;
+  padding: 6px 14px;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -469,12 +469,12 @@ a {
 }
 
 .sheet-header {
-  padding: 12px 24px;
+  padding: 10px 20px;
   border-bottom: 1px solid var(--border-grid);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   flex-wrap: wrap;
 }
 
@@ -516,16 +516,16 @@ a {
 .hop-card-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .hop-row {
-  padding: 8px 12px;
+  padding: 6px 10px;
   background-color: var(--bg-sheet);
   border: 1px solid var(--border-grid);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .hop-row-head {
@@ -559,10 +559,10 @@ a {
 }
 
 .boundary-column {
-  padding: 12px 24px;
+  padding: 10px 20px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .boundary-column.caller-col {
@@ -598,7 +598,7 @@ a {
 .agent-lineup {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -608,8 +608,8 @@ a {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
+  gap: 10px;
+  padding: 6px 10px;
   background-color: var(--bg-surface);
   border: 1px solid var(--border-grid);
   font-size: var(--text-sm);
@@ -665,17 +665,18 @@ a {
 .guarantee-strip {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .guarantee-item {
   display: flex;
   align-items: baseline;
-  gap: 10px;
-  padding: 8px 12px;
+  gap: 8px;
+  padding: 6px 10px;
   background-color: var(--bg-sheet);
   border: 1px solid var(--border-grid);
   font-size: var(--text-sm);
+  line-height: 1.38;
   color: var(--ink-primary);
 }
 
@@ -709,12 +710,12 @@ a {
 }
 
 .proposal-footer {
-  padding: 16px 24px;
+  padding: 10px 20px;
   background-color: var(--bg-surface);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   flex-wrap: wrap;
 }
 
@@ -933,6 +934,18 @@ a {
 
 .clause-pass {
   color: var(--accent-sage);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.clause-review {
+  color: var(--accent-ochre-ink);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.clause-fail {
+  color: var(--accent-terracotta-fill);
   font-weight: 700;
   white-space: nowrap;
 }

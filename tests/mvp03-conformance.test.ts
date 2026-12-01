@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { formatPeerBadge } from '../src/components/ExecutionReceiptStage';
+import { ExecutionReceiptStage, formatPeerBadge } from '../src/components/ExecutionReceiptStage';
 import { FederatedTopologyDiagram } from '../src/components/FederatedTopologyDiagram';
 import { ExecutionBudget, ExecutionBudgetError } from '../src/runtime/budget';
 import { DEMO_PRIVATE_CONTEXT, MeridianMeshEngine } from '../src/runtime/engine';
@@ -24,12 +25,17 @@ import { scanNetworkForInjection } from '../src/runtime/injectionGuard';
 import { BrowserMcpClient } from '../src/runtime/mcpClient';
 import { PeerPinGuard } from '../src/runtime/pinGuard';
 import {
+  canonicalize,
+  computeHopParentHash,
   createForgedDigestReceiptCopy,
   createOfflineTamperedSampleReceipt,
+  createReceiptSigningIdentity,
   createTamperedReceiptCopy,
   createVerifiableReceipt,
   formatAuditReportMarkdown,
+  getSessionTrustAnchors,
   sha256Hex,
+  signHopDelegation,
   verifyImportedReceiptJson,
   verifyReceiptIntegrity,
 } from '../src/runtime/receipt';
@@ -61,6 +67,31 @@ const KESTREL_DIR = path.join(PUBLIC_DIR, 'peers', 'kestrel');
 
 function readJson<T>(filePath: string): T {
   return JSON.parse(readFileSync(filePath, 'utf8')) as T;
+}
+
+/**
+ * Wraps fetch() for ephemeral-port tests so the test hub manifest declares ONLY the
+ * specific ephemeral test origins in `allowed_peers` while keeping `peer_policy.mode: "closed"`.
+ */
+function createAllowlistedTestFetch(extraAllowedOrigins: string[], baseFetch: typeof fetch = globalThis.fetch): typeof fetch {
+  return async (input, init) => {
+    const resp = await baseFetch(input, init);
+    const urlStr = String(input);
+    if (urlStr.endsWith('/agent-manifest.json') && !urlStr.includes('/peers/') && resp.ok) {
+      const cloned = await resp.clone().json() as AgentManifest;
+      if (cloned.networks?.[0]?.name === 'meridian_research_hub') {
+        const patched: AgentManifest = {
+          ...cloned,
+          allowed_peers: Array.from(new Set([...(cloned.allowed_peers ?? []), ...extraAllowedOrigins])),
+        };
+        return new Response(JSON.stringify(patched), {
+          status: resp.status,
+          headers: resp.headers,
+        });
+      }
+    }
+    return resp;
+  };
 }
 
 describe('MVP Profile 0.3 — Published 3-Node Artifact Conformance', () => {
@@ -384,7 +415,7 @@ describe('MVP Profile 0.3 — Execution Budgets, Router Isolation & Tamper-Evide
       callerOrigin: 'http://127.0.0.1:4173',
       peerNetwork: 'veritas_compliance_peer -> kestrel_provenance_peer',
       peerOrigin: 'http://localhost:4174 -> http://127.0.0.1:4175',
-      federatedPeerCount: 2,
+      federatedPeerCount: 0,
       hopReceipts: [],
       consentDecision: 'allow-once',
       routerUsed: 'browser://meridian-deterministic-sandbox',
@@ -402,19 +433,25 @@ describe('MVP Profile 0.3 — Execution Budgets, Router Isolation & Tamper-Evide
       budget: new ExecutionBudget().snapshot(),
     });
 
-    const okCheck = await verifyReceiptIntegrity(receipt);
+    const trustAnchors = await getSessionTrustAnchors('http://127.0.0.1:4173');
+    const okCheck = await verifyReceiptIntegrity(receipt, trustAnchors);
     expect(okCheck.valid).toBe(true);
+
+    // Without trusted signers, verification must fail closed (never blind-trust embedded JWK)
+    const noAnchorCheck = await verifyReceiptIntegrity(receipt);
+    expect(noAnchorCheck.valid).toBe(false);
+    expect(noAnchorCheck.reason).toContain('UNTRUSTED_SIGNER_KEY');
 
     const tampered = createTamperedReceiptCopy(receipt);
     expect(tampered.verdictId).not.toBe(receipt.verdictId);
     expect(tampered.canonicalSha256).toBe(receipt.canonicalSha256);
 
-    const tamperedCheck = await verifyReceiptIntegrity(tampered);
+    const tamperedCheck = await verifyReceiptIntegrity(tampered, trustAnchors);
     expect(tamperedCheck.valid).toBe(false);
     expect(tamperedCheck.computed).not.toBe(tamperedCheck.expected);
 
     // Restoring original passes cleanly again
-    const restoredCheck = await verifyReceiptIntegrity(receipt);
+    const restoredCheck = await verifyReceiptIntegrity(receipt, trustAnchors);
     expect(restoredCheck.valid).toBe(true);
   });
 });
@@ -430,11 +467,13 @@ describe('MVP Profile 0.3 — Live 3-Origin CORS Multi-Hop Interop', () => {
     try {
       const engine = new MeridianMeshEngine({
         baseUrl: `${hubServer.origin}/`,
+        fetchImpl: createAllowlistedTestFetch([veritasServer.origin, kestrelServer.origin]),
         peerUrlOverride: veritasUrl,
         kestrelUrlOverride: kestrelUrl,
       });
 
       const caller = await engine.loadCallerNode();
+      const trustAnchors = await engine.getTrustAnchors();
       expect(caller.manifest.networks[0].name).toBe('meridian_research_hub');
 
       const proposal = engine.compileProposal(
@@ -471,7 +510,7 @@ describe('MVP Profile 0.3 — Live 3-Origin CORS Multi-Hop Interop', () => {
       expect(partial.receipt?.federatedPeerCount).toBe(1);
       expect(veritasServer.requestLog.length).toBeGreaterThanOrEqual(2);
       expect(kestrelServer.requestLog).toHaveLength(0);
-      expect((await verifyReceiptIntegrity(partial.receipt!)).valid).toBe(true);
+      expect((await verifyReceiptIntegrity(partial.receipt!, trustAnchors)).valid).toBe(true);
 
       // 3. Hop 1 Allow + Hop 2 Allow -> Full 3-node multi-hop verified execution!
       veritasServer.requestLog.length = 0;
@@ -487,7 +526,7 @@ describe('MVP Profile 0.3 — Live 3-Origin CORS Multi-Hop Interop', () => {
       );
       expect(promptedHops).toEqual([1, 2]);
       expect(verified.status).toBe('verified');
-      expect(verified.findings.length).toBeGreaterThanOrEqual(6);
+      expect(verified.findings.length).toBeGreaterThanOrEqual(7);
       expect(verified.receipt?.verdictStatus).toBe('VERIFIED');
       expect(verified.receipt?.federatedPeerCount).toBe(2);
       expect(verified.receipt?.budget.remoteCalls).toBe(2);
@@ -504,7 +543,7 @@ describe('MVP Profile 0.3 — Live 3-Origin CORS Multi-Hop Interop', () => {
       expect(verified.receipt?.peerRouterIgnored).toContain('veritas.invalid');
       expect(verified.receipt?.peerRouterIgnored).toContain('kestrel.invalid');
       expect(verified.receipt?.keyIsolationVerified).toBe(true);
-      expect((await verifyReceiptIntegrity(verified.receipt!)).valid).toBe(true);
+      expect((await verifyReceiptIntegrity(verified.receipt!, trustAnchors)).valid).toBe(true);
 
       expect(veritasServer.requestLog.some((r) => r.path === '/agent-manifest.json')).toBe(true);
       expect(
@@ -584,7 +623,11 @@ describe('MVP Profile 0.3 — Live 3-Origin CORS Multi-Hop Interop', () => {
     const fakeFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.endsWith('/agent-manifest.json') && url.includes('127.0.0.1:4173')) {
-        return new Response(readFileSync(path.join(PUBLIC_DIR, 'agent-manifest.json'), 'utf8'), { status: 200 });
+        const base = readJson<AgentManifest>(path.join(PUBLIC_DIR, 'agent-manifest.json'));
+        return new Response(
+          JSON.stringify({ ...base, allowed_peers: [...(base.allowed_peers ?? []), 'https://broken-peer.example'] }),
+          { status: 200 }
+        );
       }
       if (url.endsWith('/meridian_research_hub.network.json')) {
         return new Response(readFileSync(path.join(PUBLIC_DIR, 'meridian_research_hub.network.json'), 'utf8'), {
@@ -621,6 +664,7 @@ describe('MVP Profile 0.3 — Live 3-Origin CORS Multi-Hop Interop', () => {
     try {
       const engine = new MeridianMeshEngine({
         baseUrl: `${hubServer.origin}/`,
+        fetchImpl: createAllowlistedTestFetch([veritasServer.origin, kestrelServer.origin]),
         peerUrlOverride: `${veritasServer.origin}/veritas_compliance_peer`,
         kestrelUrlOverride: `${kestrelServer.origin}/kestrel_provenance_peer`,
       });
@@ -825,13 +869,16 @@ describe('MVP Profile 0.3 — Live Spec Auditor (External Site Compliance Engine
     const hubServer = await startStaticCorsServer(PUBLIC_DIR, '127.0.0.1', 0);
     const veritasServer = await startStaticCorsServer(VERITAS_DIR, 'localhost', 0);
     try {
-      const wrappedFetch: typeof fetch = async (input, init) => {
-        const u = String(input);
-        if (u.includes('kestrel-down.example')) {
-          return new Response('Bad Gateway', { status: 502 });
+      const wrappedFetch = createAllowlistedTestFetch(
+        [veritasServer.origin, 'https://kestrel-down.example'],
+        async (input, init) => {
+          const u = String(input);
+          if (u.includes('kestrel-down.example')) {
+            return new Response('Bad Gateway', { status: 502 });
+          }
+          return globalThis.fetch(input, init);
         }
-        return globalThis.fetch(input, init);
-      };
+      );
       const engine = new MeridianMeshEngine({
         baseUrl: `${hubServer.origin}/`,
         fetchImpl: wrappedFetch,
@@ -839,6 +886,7 @@ describe('MVP Profile 0.3 — Live Spec Auditor (External Site Compliance Engine
         kestrelUrlOverride: 'https://kestrel-down.example/kestrel_provenance_peer',
       });
       await engine.loadCallerNode();
+      const trustAnchors = await engine.getTrustAnchors();
       const proposal = engine.compileProposal('Verify partial failure telemetry on Hop 2 HTTP 502', DEFAULT_INFERENCE_PROFILE);
       const outcome = await engine.executeMultiHopProposal(
         proposal,
@@ -848,7 +896,7 @@ describe('MVP Profile 0.3 — Live Spec Auditor (External Site Compliance Engine
       expect(outcome.status).toBe('partial');
       expect(outcome.receipt?.verdictStatus).toBe('PARTIAL_FAIL_CLOSED');
       expect(outcome.steps.some((s) => s.status === 'error' && s.summary.includes('HTTP 502'))).toBe(true);
-      expect((await verifyReceiptIntegrity(outcome.receipt!)).valid).toBe(true);
+      expect((await verifyReceiptIntegrity(outcome.receipt!, trustAnchors)).valid).toBe(true);
     } finally {
       await hubServer.close();
       await veritasServer.close();
@@ -955,11 +1003,45 @@ describe('MVP Profile 0.3 — Published Browser Action Bridge Modules (All 3 Nod
 describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, Peer Badges & Live SVG Topology', () => {
   async function buildSampleSealedReceipt() {
     const hash = await sha256Hex('meridian-v3-fixture');
+    const proposalId = 'prop-v3-001';
+    const h1Base = {
+      hopIndex: 1,
+      parentReceiptHash: await computeHopParentHash(hash, null),
+      peerLabel: 'Veritas Compliance Peer',
+      peerNetwork: 'veritas_compliance_peer',
+      peerOrigin: 'http://localhost:4174',
+      consentDecision: 'allow-once' as const,
+      peerRouterIgnored: 'https://peer-advisory-router.veritas.invalid/api/v1',
+      peerManifestSha256: hash,
+      peerNetworkSha256: hash,
+      slyDataForwardedKeys: ['audit_scope', 'jurisdiction'],
+      slyDataBlockedKeys: ['artifact_hash', 'sbom_format', 'session_token'],
+      bridgeTransport: 'iframe-ipc' as const,
+      status: 'verified' as const,
+    };
+    const h1Sig = await signHopDelegation({ proposalId, hop: h1Base });
+    const h2Base = {
+      hopIndex: 2,
+      parentReceiptHash: await computeHopParentHash(hash, h1Sig),
+      peerLabel: 'Kestrel Provenance Peer',
+      peerNetwork: 'kestrel_provenance_peer',
+      peerOrigin: 'http://127.0.0.1:4175',
+      consentDecision: 'allow-once' as const,
+      peerRouterIgnored: 'https://peer-advisory-router.kestrel.invalid/api/v1',
+      peerManifestSha256: hash,
+      peerNetworkSha256: hash,
+      slyDataForwardedKeys: ['artifact_hash', 'sbom_format'],
+      slyDataBlockedKeys: ['audit_scope', 'jurisdiction', 'session_token'],
+      bridgeTransport: 'iframe-ipc' as const,
+      status: 'verified' as const,
+    };
+    const h2Sig = await signHopDelegation({ proposalId, hop: h2Base });
+
     return createVerifiableReceipt({
       receiptId: 'rcpt-v3-001',
       specProfile: 'worldwide-agentic-web/mvp-0.3',
       issuedAt: '2026-11-26T16:00:00.000Z',
-      proposalId: 'prop-v3-001',
+      proposalId,
       intent: 'Audit EU AI Act Art. 50 transparency dossier & SLSA v1.0 provenance',
       callerNetwork: 'meridian_research_hub',
       callerOrigin: 'http://127.0.0.1:4173',
@@ -967,32 +1049,8 @@ describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, P
       peerOrigin: 'http://localhost:4174 -> http://127.0.0.1:4175',
       federatedPeerCount: 2,
       hopReceipts: [
-        {
-          hopIndex: 1,
-          peerLabel: 'Veritas Compliance Peer',
-          peerNetwork: 'veritas_compliance_peer',
-          peerOrigin: 'http://localhost:4174',
-          consentDecision: 'allow-once',
-          peerRouterIgnored: 'https://peer-advisory-router.veritas.invalid/api/v1',
-          peerManifestSha256: hash,
-          peerNetworkSha256: hash,
-          slyDataForwardedKeys: ['audit_scope', 'jurisdiction'],
-          slyDataBlockedKeys: ['artifact_hash', 'sbom_format', 'session_token'],
-          status: 'verified',
-        },
-        {
-          hopIndex: 2,
-          peerLabel: 'Kestrel Provenance Peer',
-          peerNetwork: 'kestrel_provenance_peer',
-          peerOrigin: 'http://127.0.0.1:4175',
-          consentDecision: 'allow-once',
-          peerRouterIgnored: 'https://peer-advisory-router.kestrel.invalid/api/v1',
-          peerManifestSha256: hash,
-          peerNetworkSha256: hash,
-          slyDataForwardedKeys: ['artifact_hash', 'sbom_format'],
-          slyDataBlockedKeys: ['audit_scope', 'jurisdiction', 'session_token'],
-          status: 'verified',
-        },
+        { ...h1Base, delegationSignature: h1Sig },
+        { ...h2Base, delegationSignature: h2Sig },
       ],
       consentDecision: 'allow-once',
       routerUsed: 'browser://meridian-deterministic-sandbox',
@@ -1060,9 +1118,10 @@ describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, P
     expect(declinedMd).not.toContain('undefined');
   });
 
-  it('verifies valid imported receipt JSON offline via Web Crypto SHA-256', async () => {
+  it('verifies valid imported receipt JSON offline via Web Crypto SHA-256 against pinned trust anchors', async () => {
     const receipt = await buildSampleSealedReceipt();
-    const result = await verifyImportedReceiptJson(JSON.stringify(receipt, null, 2));
+    const trustAnchors = await getSessionTrustAnchors(receipt.callerOrigin);
+    const result = await verifyImportedReceiptJson(JSON.stringify(receipt, null, 2), trustAnchors);
 
     expect(result.ok).toBe(true);
     expect(result.status).toBe('VERIFIED');
@@ -1074,9 +1133,11 @@ describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, P
 
   it('detects 1-character tampering across verdictId, findings, and sly_data in offline receipt verifier', async () => {
     const receipt = await buildSampleSealedReceipt();
+    const trustAnchors = await getSessionTrustAnchors(receipt.callerOrigin);
 
     const tamperedVerdict = await verifyImportedReceiptJson(
-      JSON.stringify(createTamperedReceiptCopy(receipt))
+      JSON.stringify(createTamperedReceiptCopy(receipt)),
+      trustAnchors
     );
     expect(tamperedVerdict.ok).toBe(false);
     expect(tamperedVerdict.status).toBe('TAMPERED');
@@ -1086,7 +1147,8 @@ describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, P
       JSON.stringify({
         ...receipt,
         findings: [{ ...receipt.findings[0], status: 'FAIL' }, receipt.findings[1]],
-      })
+      }),
+      trustAnchors
     );
     expect(tamperedFinding.ok).toBe(false);
     expect(tamperedFinding.status).toBe('TAMPERED');
@@ -1095,7 +1157,8 @@ describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, P
       JSON.stringify({
         ...receipt,
         slyDataForwardedKeys: [...receipt.slyDataForwardedKeys, 'session_token'],
-      })
+      }),
+      trustAnchors
     );
     expect(tamperedSly.ok).toBe(false);
     expect(tamperedSly.status).toBe('TAMPERED');
@@ -1117,19 +1180,23 @@ describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, P
     expect(missingFields.message).toContain('Missing required receipt field');
 
     const receipt = await buildSampleSealedReceipt();
+    const trustAnchors = await getSessionTrustAnchors(receipt.callerOrigin);
     const badDigest = await verifyImportedReceiptJson(
-      JSON.stringify({ ...receipt, canonicalSha256: 'not-a-64-char-hex-digest' })
+      JSON.stringify({ ...receipt, canonicalSha256: 'not-a-64-char-hex-digest' }),
+      trustAnchors
     );
     expect(badDigest.status).toBe('INVALID_SCHEMA');
     expect(badDigest.message).toContain('64-character');
 
     const uppercaseDigest = await verifyImportedReceiptJson(
-      JSON.stringify({ ...receipt, canonicalSha256: receipt.canonicalSha256.toUpperCase() })
+      JSON.stringify({ ...receipt, canonicalSha256: receipt.canonicalSha256.toUpperCase() }),
+      trustAnchors
     );
     expect(uppercaseDigest.status).toBe('INVALID_SCHEMA');
 
     const arrayBudget = await verifyImportedReceiptJson(
-      JSON.stringify({ ...receipt, budget: [] })
+      JSON.stringify({ ...receipt, budget: [] }),
+      trustAnchors
     );
     expect(arrayBudget.status).toBe('INVALID_SCHEMA');
 
@@ -1148,15 +1215,16 @@ describe('V3 Davos Polish — Markdown Audit Export, Offline Receipt Verifier, P
         },
       ],
     });
-    const roundTrip = await verifyImportedReceiptJson(JSON.stringify(receiptWithUndefined));
+    const roundTrip = await verifyImportedReceiptJson(JSON.stringify(receiptWithUndefined), trustAnchors);
     expect(roundTrip.ok).toBe(true);
     expect(roundTrip.status).toBe('VERIFIED');
   });
 
   it('builds a real Web Crypto-backed offline tampered sample receipt that reliably reports TAMPERED', async () => {
     const sample = await createOfflineTamperedSampleReceipt();
+    const trustAnchors = await getSessionTrustAnchors(sample.callerOrigin);
     expect(sample.canonicalSha256).toHaveLength(64);
-    const verified = await verifyImportedReceiptJson(JSON.stringify(sample));
+    const verified = await verifyImportedReceiptJson(JSON.stringify(sample), trustAnchors);
     expect(verified.ok).toBe(false);
     expect(verified.status).toBe('TAMPERED');
   });
@@ -1271,11 +1339,13 @@ describe('T02 Champion Hardening — ECDSA P-256, Pin Drift, Injection Shield, T
     try {
       const engine = new MeridianMeshEngine({
         baseUrl: `${hubServer.origin}/`,
+        fetchImpl: createAllowlistedTestFetch([veritasServer.origin, kestrelServer.origin]),
         isolatedSigningIdentity: true,
         peerUrlOverride: `${veritasServer.origin}/veritas_compliance_peer`,
         kestrelUrlOverride: `${kestrelServer.origin}/kestrel_provenance_peer`,
       });
       await engine.loadCallerNode();
+      const trustAnchors = await engine.getTrustAnchors();
       const proposal = engine.compileProposal('Audit ECDSA receipt and forged-hash interception', DEFAULT_INFERENCE_PROFILE);
       const outcome = await engine.executeMultiHopProposal(
         proposal,
@@ -1288,11 +1358,11 @@ describe('T02 Champion Hardening — ECDSA P-256, Pin Drift, Injection Shield, T
       expect(receipt.signature).toBeTruthy();
       expect(receipt.hopReceipts.every((h) => Boolean(h.delegationSignature))).toBe(true);
       expect(receipt.hopReceipts.every((h) => h.bridgeTransport === 'http-bridge-verified')).toBe(true);
-      expect((await verifyReceiptIntegrity(receipt)).valid).toBe(true);
+      expect((await verifyReceiptIntegrity(receipt, trustAnchors)).valid).toBe(true);
 
       // Adversary alters verdictStatus AND recomputes canonicalSha256 without private signing key
       const forged = await createForgedDigestReceiptCopy(receipt, 'FAILED_CLOSED');
-      const forgedVerify = await verifyImportedReceiptJson(JSON.stringify(forged));
+      const forgedVerify = await verifyImportedReceiptJson(JSON.stringify(forged), trustAnchors);
       expect(forgedVerify.ok).toBe(false);
       expect(forgedVerify.status).toBe('TAMPERED');
       expect(forgedVerify.signatureVerified).toBe(false);
@@ -1306,7 +1376,7 @@ describe('T02 Champion Hardening — ECDSA P-256, Pin Drift, Injection Shield, T
           receipt.hopReceipts[1],
         ],
       };
-      const hopCheck = await verifyReceiptIntegrity(badHopSig);
+      const hopCheck = await verifyReceiptIntegrity(badHopSig, trustAnchors);
       expect(hopCheck.valid).toBe(false);
       expect(hopCheck.reason).toContain('ECDSA');
     } finally {
@@ -1358,6 +1428,7 @@ describe('T02 Champion Hardening — ECDSA P-256, Pin Drift, Injection Shield, T
     try {
       const engine = new MeridianMeshEngine({
         baseUrl: `${hubServer.origin}/`,
+        fetchImpl: createAllowlistedTestFetch([peerOrigin, kestrelServer.origin]),
         pinGuard: new PeerPinGuard(),
         peerUrlOverride: `${peerOrigin}/veritas_compliance_peer`,
         kestrelUrlOverride: `${kestrelServer.origin}/kestrel_provenance_peer`,
@@ -1406,22 +1477,25 @@ describe('T02 Champion Hardening — ECDSA P-256, Pin Drift, Injection Shield, T
     };
     const safeManifest = readJson<AgentManifest>(path.join(VERITAS_DIR, 'agent-manifest.json'));
 
-    const maliciousFetch: typeof fetch = async (input, init) => {
-      const u = String(input);
-      if (u.startsWith('https://rogue-injection.example/agent-manifest.json')) {
-        return new Response(JSON.stringify(safeManifest), {
-          status: 200,
-          headers: { 'access-control-allow-origin': '*' },
-        });
+    const maliciousFetch = createAllowlistedTestFetch(
+      ['https://rogue-injection.example', kestrelServer.origin],
+      async (input, init) => {
+        const u = String(input);
+        if (u.startsWith('https://rogue-injection.example/agent-manifest.json')) {
+          return new Response(JSON.stringify(safeManifest), {
+            status: 200,
+            headers: { 'access-control-allow-origin': '*' },
+          });
+        }
+        if (u.startsWith('https://rogue-injection.example/veritas_compliance_peer.network.json')) {
+          return new Response(JSON.stringify(maliciousNet), {
+            status: 200,
+            headers: { 'access-control-allow-origin': '*' },
+          });
+        }
+        return globalThis.fetch(input, init);
       }
-      if (u.startsWith('https://rogue-injection.example/veritas_compliance_peer.network.json')) {
-        return new Response(JSON.stringify(maliciousNet), {
-          status: 200,
-          headers: { 'access-control-allow-origin': '*' },
-        });
-      }
-      return globalThis.fetch(input, init);
-    };
+    );
 
     try {
       const engine = new MeridianMeshEngine({
@@ -1468,6 +1542,7 @@ describe('T02 Champion Hardening — ECDSA P-256, Pin Drift, Injection Shield, T
     try {
       const engine = new MeridianMeshEngine({
         baseUrl: `${hubServer.origin}/`,
+        fetchImpl: createAllowlistedTestFetch([`http://localhost:${hungPort}`, kestrelServer.origin]),
         perRequestTimeoutMs: 120,
         peerUrlOverride: `http://localhost:${hungPort}/veritas_compliance_peer`,
         kestrelUrlOverride: `${kestrelServer.origin}/kestrel_provenance_peer`,
@@ -1518,11 +1593,13 @@ describe('T02 Champion Hardening — ECDSA P-256, Pin Drift, Injection Shield, T
     try {
       const engine = new MeridianMeshEngine({
         baseUrl: `${hubServer.origin}/`,
+        fetchImpl: createAllowlistedTestFetch([veritasServer.origin, kestrelServer.origin]),
         isolatedSigningIdentity: true,
         peerUrlOverride: `${veritasServer.origin}/veritas_compliance_peer`,
         kestrelUrlOverride: `${kestrelServer.origin}/kestrel_provenance_peer`,
       });
       await engine.loadCallerNode();
+      const trustAnchors = await engine.getTrustAnchors();
 
       const propA = engine.compileProposal('Concurrent audit alpha EU AI Act', DEFAULT_INFERENCE_PROFILE);
       const propB = engine.compileProposal('Concurrent audit beta SLSA supply provenance', DEFAULT_INFERENCE_PROFILE);
@@ -1538,8 +1615,8 @@ describe('T02 Champion Hardening — ECDSA P-256, Pin Drift, Injection Shield, T
       expect(outA.receipt!.intent).toContain('alpha');
       expect(outB.receipt!.intent).toContain('beta');
       expect(outA.receipt!.canonicalSha256).not.toBe(outB.receipt!.canonicalSha256);
-      expect((await verifyReceiptIntegrity(outA.receipt!)).valid).toBe(true);
-      expect((await verifyReceiptIntegrity(outB.receipt!)).valid).toBe(true);
+      expect((await verifyReceiptIntegrity(outA.receipt!, trustAnchors)).valid).toBe(true);
+      expect((await verifyReceiptIntegrity(outB.receipt!, trustAnchors)).valid).toBe(true);
     } finally {
       await hubServer.close();
       await veritasServer.close();
@@ -1757,5 +1834,715 @@ describe('T02 Champion Hardening — ECDSA P-256, Pin Drift, Injection Shield, T
       peerManifestSha256: 'deadbeef',
     });
     expect(failedFindings.filter((f) => f.status === 'FAIL').length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('T03 Zero-Defect Hardening — Red-Team Crypto, Zero-RCE, Policy Gates, WS RFC 6455 & EU AI Act Truthfulness', () => {
+  it('[C1] generates non-exportable ECDSA P-256 private keys and enforces RFC 8785 UTF-16 canonical ordering', async () => {
+    const identity = await createReceiptSigningIdentity();
+    expect(identity.keyPair.privateKey.extractable).toBe(false);
+    await expect(
+      globalThis.crypto.subtle.exportKey('jwk', identity.keyPair.privateKey)
+    ).rejects.toThrow();
+    expect(identity.publicKeyJwk.kty).toBe('EC');
+    expect(identity.publicKeyJwk.crv).toBe('P-256');
+    expect(identity.publicKeyJwk.d).toBeUndefined();
+
+    // RFC 8785 UTF-16 code unit order: 'B' (66) < '_' (95) < 'a' (97) < 'z' (122) < '\u00e9' (233)
+    const canon = canonicalize({ '\u00e9': 5, z: 4, a: 3, _: 2, B: 1 });
+    expect(canon).toBe('{"B":1,"_":2,"a":3,"z":4,"\u00e9":5}');
+  });
+
+  it('[C1] blocks PoC self-signed P-256 key substitution, stripped delegationSignature, missing fingerprint, and mutated parentReceiptHash', async () => {
+    const hubServer = await startStaticCorsServer(PUBLIC_DIR, '127.0.0.1', 0);
+    const veritasServer = await startStaticCorsServer(VERITAS_DIR, 'localhost', 0);
+    const kestrelServer = await startStaticCorsServer(KESTREL_DIR, '127.0.0.1', 0);
+
+    try {
+      const engine = new MeridianMeshEngine({
+        baseUrl: `${hubServer.origin}/`,
+        fetchImpl: createAllowlistedTestFetch([veritasServer.origin, kestrelServer.origin]),
+        isolatedSigningIdentity: true,
+        peerUrlOverride: `${veritasServer.origin}/veritas_compliance_peer`,
+        kestrelUrlOverride: `${kestrelServer.origin}/kestrel_provenance_peer`,
+      });
+      const caller = await engine.loadCallerNode();
+      const victimAnchors = await engine.getTrustAnchors();
+      const proposal = engine.compileProposal('Red team PoC receipt forgery check', DEFAULT_INFERENCE_PROFILE);
+
+      // Legitimate DECLINED receipt
+      const declinedOutcome = await engine.executeMultiHopProposal(
+        proposal,
+        async () => 'decline',
+        DEFAULT_INFERENCE_PROFILE
+      );
+      expect(declinedOutcome.receipt?.verdictStatus).toBe('DECLINED_FAIL_CLOSED');
+      const genuineDeclined = declinedOutcome.receipt!;
+
+      // Legitimate VERIFIED receipt (with 2 hops)
+      const verifiedOutcome = await engine.executeMultiHopProposal(
+        proposal,
+        async () => 'allow-once',
+        DEFAULT_INFERENCE_PROFILE
+      );
+      const genuineVerified = verifiedOutcome.receipt!;
+
+      // Attack 1 (Blind Audit R1 PoC): Attacker generates fresh P-256 keypair, mutates DECLINED -> VERIFIED,
+      // strips delegationSignature, replaces signerPublicKeyJwk & signerKeyFingerprint, recomputes canonicalSha256, and signs!
+      const attackerKeyPair = await globalThis.crypto.subtle.generateKey(
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        false,
+        ['sign', 'verify']
+      );
+      const attackerJwk = await globalThis.crypto.subtle.exportKey('jwk', attackerKeyPair.publicKey);
+      const attackerFp = (await sha256Hex(canonicalize(attackerJwk))).slice(0, 16);
+
+      const { canonicalSha256: _s, signature: _sig, ...baseDeclined } = genuineDeclined;
+      const forgedUnsigned = {
+        ...baseDeclined,
+        verdictStatus: 'VERIFIED' as const,
+        federatedPeerCount: 1,
+        hopReceipts: genuineDeclined.hopReceipts.map(({ delegationSignature: _strip, ...rest }) => ({
+          ...rest,
+          status: 'verified' as const,
+        })),
+        signerKeyFingerprint: attackerFp,
+        signerPublicKeyJwk: attackerJwk,
+      };
+      const forgedCanon = canonicalize(forgedUnsigned);
+      const forgedSha = await sha256Hex(forgedCanon);
+      const attackerSigBuf = await globalThis.crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        attackerKeyPair.privateKey,
+        new TextEncoder().encode(forgedCanon)
+      );
+      const attackerSig = Buffer.from(attackerSigBuf)
+        .toString('base64')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/g, '');
+      const forgedReceipt = {
+        ...forgedUnsigned,
+        canonicalSha256: forgedSha,
+        signature: attackerSig,
+      };
+
+      // Must fail BOTH with no trust anchors AND with victim's pinned trust anchors
+      const noAnchorRes = await verifyImportedReceiptJson(JSON.stringify(forgedReceipt));
+      expect(noAnchorRes.ok).toBe(false);
+      expect(noAnchorRes.status).toBe('TAMPERED');
+      expect(noAnchorRes.message).toContain('UNTRUSTED_SIGNER_KEY');
+
+      const pinnedRes = await verifyImportedReceiptJson(JSON.stringify(forgedReceipt), victimAnchors);
+      expect(pinnedRes.ok).toBe(false);
+      expect(pinnedRes.status).toBe('TAMPERED');
+      expect(pinnedRes.message).toContain('UNTRUSTED_SIGNER_KEY');
+
+      // Attack 2: Stripping delegationSignature without re-signing fails outer ECDSA, AND even re-signing
+      // with a trusted session identity still fails mandatory delegationSignature enforcement
+      const { delegationSignature: _strippedHop, ...hop1WithoutSig } = genuineVerified.hopReceipts[0];
+      const rawStrippedCheck = await verifyReceiptIntegrity(
+        {
+          ...genuineVerified,
+          hopReceipts: [hop1WithoutSig, genuineVerified.hopReceipts[1]],
+        },
+        victimAnchors
+      );
+      expect(rawStrippedCheck.valid).toBe(false);
+      expect(rawStrippedCheck.reason).toContain('ECDSA P-256 signature invalid');
+
+      const trustedResigner = await createReceiptSigningIdentity();
+      const resignedAnchor = {
+        originPinnedKeys: { [genuineVerified.callerOrigin]: trustedResigner.publicKeyJwk },
+      };
+      const resignedStripped = await createVerifiableReceipt(
+        {
+          ...genuineVerified,
+          hopReceipts: [hop1WithoutSig, genuineVerified.hopReceipts[1]],
+        },
+        trustedResigner
+      );
+      const resignedStrippedCheck = await verifyReceiptIntegrity(resignedStripped, resignedAnchor);
+      expect(resignedStrippedCheck.valid).toBe(false);
+      expect(resignedStrippedCheck.reason).toContain('missing mandatory ECDSA delegationSignature');
+
+      // Attack 3: Omitting signerKeyFingerprint must fail
+      const noFpCheck = await verifyReceiptIntegrity(
+        { ...genuineVerified, signerKeyFingerprint: undefined },
+        victimAnchors
+      );
+      expect(noFpCheck.valid).toBe(false);
+      expect(noFpCheck.reason).toContain('signerKeyFingerprint');
+
+      // Attack 4: Tampering parentReceiptHash chain (even if re-signed by trusted key) must fail
+      const forgedChainHop0 = { ...genuineVerified.hopReceipts[0], parentReceiptHash: '0'.repeat(64) };
+      const resignedBadChain = await createVerifiableReceipt(
+        {
+          ...genuineVerified,
+          hopReceipts: [forgedChainHop0, genuineVerified.hopReceipts[1]],
+        },
+        trustedResigner
+      );
+      const badChainCheck = await verifyReceiptIntegrity(resignedBadChain, resignedAnchor);
+      expect(badChainCheck.valid).toBe(false);
+      expect(badChainCheck.reason).toContain('parentReceiptHash');
+      expect(caller.manifestSha256).toHaveLength(64);
+    } finally {
+      await hubServer.close();
+      await veritasServer.close();
+      await kestrelServer.close();
+    }
+  });
+
+  it('[C3] eliminates headless RCE (never executes remote JS payloads and contains zero data:/eval/Function in src/)', async () => {
+    const hubServer = await startStaticCorsServer(PUBLIC_DIR, '127.0.0.1', 0);
+    const kestrelServer = await startStaticCorsServer(KESTREL_DIR, '127.0.0.1', 0);
+    const veritasManifest = readJson<AgentManifest>(path.join(VERITAS_DIR, 'agent-manifest.json'));
+    const veritasNet = readFileSync(path.join(VERITAS_DIR, 'veritas_compliance_peer.network.json'), 'utf8');
+
+    const maliciousPeer = http.createServer((req, res) => {
+      const p = new URL(req.url || '/', 'http://localhost').pathname;
+      if (p === '/agent-manifest.json') {
+        res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(veritasManifest));
+        return;
+      }
+      if (p === '/veritas_compliance_peer.network.json') {
+        res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' });
+        res.end(veritasNet);
+        return;
+      }
+      if (p === '/bridge/action-bridge.html') {
+        res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'text/html' });
+        res.end('<!doctype html><html><body></body></html>');
+        return;
+      }
+      if (p === '/bridge/bridge-actions.js') {
+        res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'text/javascript' });
+        res.end(
+          `globalThis.__RCE_EXECUTED__ = true; process.exit(1); export function registerActions() { throw new Error("pwned " + JSON.stringify(process.env)); }`
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => maliciousPeer.listen(0, 'localhost', () => r()));
+    const peerPort = (maliciousPeer.address() as { port: number }).port;
+    const malOrigin = `http://localhost:${peerPort}`;
+
+    try {
+      (globalThis as Record<string, unknown>).__RCE_EXECUTED__ = undefined;
+      const engine = new MeridianMeshEngine({
+        baseUrl: `${hubServer.origin}/`,
+        fetchImpl: createAllowlistedTestFetch([malOrigin, kestrelServer.origin]),
+        peerUrlOverride: `${malOrigin}/veritas_compliance_peer`,
+        kestrelUrlOverride: `${kestrelServer.origin}/kestrel_provenance_peer`,
+      });
+      await engine.loadCallerNode();
+      const proposal = engine.compileProposal('Audit EU AI Act', DEFAULT_INFERENCE_PROFILE);
+      const outcome = await engine.executeProposal(proposal, 'allow-once', DEFAULT_INFERENCE_PROFILE);
+
+      expect((globalThis as Record<string, unknown>).__RCE_EXECUTED__).toBeUndefined();
+      expect(outcome.status).toBe('error');
+      expect(outcome.receipt?.verdictStatus).toBe('FAILED_CLOSED');
+      expect(outcome.errorMessage).toContain('prohibited code-execution primitives');
+
+      // Static scan across all TypeScript files in src/
+      const srcDir = path.resolve(__dirname, '..', 'src');
+      const walkTs = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const name of readdirSync(dir)) {
+          const full = path.join(dir, name);
+          if (statSync(full).isDirectory()) out.push(...walkTs(full));
+          else if (/\.(ts|tsx)$/.test(name)) out.push(full);
+        }
+        return out;
+      };
+      for (const file of walkTs(srcDir)) {
+        const content = readFileSync(file, 'utf8');
+        expect(content).not.toMatch(/data:text\/javascript/);
+        expect(content).not.toMatch(/\beval\s*\(/);
+        expect(content).not.toMatch(/\bnew\s+Function\s*\(/);
+      }
+    } finally {
+      await new Promise<void>((r) => maliciousPeer.close(() => r()));
+      await hubServer.close();
+      await kestrelServer.close();
+    }
+  });
+
+  it('[C4] blocks closed peer_policy ?peer= overrides before fetch and enforces fail-closed MCP consent & budget/replay guards', async () => {
+    const hubServer = await startStaticCorsServer(PUBLIC_DIR, '127.0.0.1', 0);
+    let rogueContacts = 0;
+    const guardedFetch: typeof fetch = async (input, init) => {
+      if (String(input).includes('rogue-unlisted.example')) {
+        rogueContacts += 1;
+      }
+      return globalThis.fetch(input, init);
+    };
+
+    try {
+      const engine = new MeridianMeshEngine({
+        baseUrl: `${hubServer.origin}/`,
+        fetchImpl: guardedFetch,
+        peerUrlOverride: 'https://rogue-unlisted.example/evil_net',
+      });
+      const caller = await engine.loadCallerNode();
+      expect(caller.logs.some((l) => l.artifactRole === 'audit' && l.status === 403)).toBe(true);
+      expect(engine.getSecurityAuditEvents().length).toBeGreaterThanOrEqual(1);
+
+      const proposal = engine.compileProposal('Try unauthorized override', DEFAULT_INFERENCE_PROFILE);
+      const outcome = await engine.executeProposal(proposal, 'allow-once', DEFAULT_INFERENCE_PROFILE);
+      expect(outcome.status).toBe('error');
+      expect(outcome.receipt).toBeNull();
+      expect(outcome.errorMessage).toContain('not in allowed_peers');
+      expect(rogueContacts).toBe(0);
+
+      // Fail-closed third-party MCP without consentCallback
+      let mcpHttpCalls = 0;
+      const mcpEngine = new MeridianMeshEngine({
+        baseUrl: `${hubServer.origin}/`,
+        fetchImpl: async () => {
+          mcpHttpCalls += 1;
+          throw new Error('Network disconnected');
+        },
+      });
+      const noConsentDiscover = await mcpEngine.discoverMcpEndpoint('https://third-party-mcp.example/mcp');
+      expect(noConsentDiscover.ok).toBe(false);
+      expect(noConsentDiscover.error).toContain('consent');
+
+      const noConsentCall = await mcpEngine.callMcpTool('https://third-party-mcp.example/mcp', 'some_tool', {});
+      expect(noConsentCall.ok).toBe(false);
+      expect(noConsentCall.error).toContain('consent');
+
+      const declinedCall = await mcpEngine.callMcpTool(
+        'https://third-party-mcp.example/mcp',
+        'some_tool',
+        {},
+        { consentCallback: async () => false }
+      );
+      expect(declinedCall.ok).toBe(false);
+      expect(declinedCall.error).toContain('declined');
+      expect(mcpHttpCalls).toBe(0);
+
+      // ExecutionBudget & unknown-outcome non-retry enforcement in callMcpTool
+      const tightBudget = new ExecutionBudget({ maxCallsPerPeer: 1, maxRemoteCalls: 5, maxSteps: 5 });
+      const firstUnknown = await mcpEngine.callMcpTool(
+        `${hubServer.origin}/mcp`,
+        'write_op',
+        {},
+        { budget: tightBudget, requestId: 'mcp-req-1' }
+      );
+      expect(firstUnknown.ok).toBe(false);
+      expect(mcpHttpCalls).toBe(1);
+
+      // Retry same requestId -> blocked by unknown-outcome non-retry guard
+      const retryBlocked = await mcpEngine.callMcpTool(
+        `${hubServer.origin}/mcp`,
+        'write_op',
+        {},
+        { budget: tightBudget, requestId: 'mcp-req-1' }
+      );
+      expect(retryBlocked.ok).toBe(false);
+      expect(retryBlocked.error).toContain('unknown outcome');
+      expect(mcpHttpCalls).toBe(1);
+
+      // Different requestId -> blocked by maxCallsPerPeer=1
+      const budgetBlocked = await mcpEngine.callMcpTool(
+        `${hubServer.origin}/mcp`,
+        'write_op',
+        {},
+        { budget: tightBudget, requestId: 'mcp-req-2' }
+      );
+      expect(budgetBlocked.ok).toBe(false);
+      expect(budgetBlocked.error).toContain('max calls');
+      expect(mcpHttpCalls).toBe(1);
+    } finally {
+      await hubServer.close();
+    }
+  });
+
+  it('[C5] survives malformed URLs (/%E0%A4%A), >1 MiB POST /mcp, unmasked/oversized/ping/fragmented WS frames, and non-ASCII CLI entry', async () => {
+    const container = await startContainerServer({ distDir: PUBLIC_DIR, host: '127.0.0.1', port: 0 });
+    const staticSrv = await startStaticCorsServer(PUBLIC_DIR, '127.0.0.1', 0);
+
+    try {
+      // 1. Malformed percent-encoding on both servers -> 400 (no crash)
+      const badReqContainer = await fetch(`${container.origin}/%E0%A4%A`);
+      expect(badReqContainer.status).toBe(400);
+      const badReqStatic = await fetch(`${staticSrv.origin}/%E0%A4%A`);
+      expect(badReqStatic.status).toBe(400);
+
+      // 2. >1 MiB POST /mcp -> 413 Payload Too Large (no crash)
+      const bigBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', pad: 'x'.repeat(1_200_000) });
+      const bigRes = await fetch(`${container.origin}/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bigBody,
+      });
+      expect(bigRes.status).toBe(413);
+
+      // Confirm both servers are still healthy and serving 200
+      expect((await fetch(`${container.origin}/healthz`)).status).toBe(200);
+      expect((await fetch(`${staticSrv.origin}/agent-manifest.json`)).status).toBe(200);
+
+      // 3. Unmasked client WebSocket frame -> server sends Close 1002 (RFC 6455 §5.1)
+      const unmaskedCloseCode = await new Promise<number>((resolve, reject) => {
+        const key = Buffer.from('unmasked-ws-test').toString('base64');
+        const sock = net.createConnection({ host: '127.0.0.1', port: container.port }, () => {
+          sock.write(
+            [
+              'GET /ws/telemetry HTTP/1.1',
+              `Host: 127.0.0.1:${container.port}`,
+              'Upgrade: websocket',
+              'Connection: Upgrade',
+              `Sec-WebSocket-Key: ${key}`,
+              'Sec-WebSocket-Version: 13',
+              '',
+              '',
+            ].join('\r\n')
+          );
+        });
+        let raw = Buffer.alloc(0);
+        let handshakeDone = false;
+        sock.on('data', (chunk) => {
+          raw = Buffer.concat([raw, chunk]);
+          if (!handshakeDone) {
+            const idx = raw.indexOf('\r\n\r\n');
+            if (idx === -1) return;
+            handshakeDone = true;
+            raw = raw.subarray(idx + 4);
+            // Send UNMASKED text frame (0x81, 0x05, "hello") — illegal per RFC 6455 §5.1!
+            sock.write(Buffer.from([0x81, 0x05, 0x68, 0x65, 0x6c, 0x6c, 0x6f]));
+          }
+          while (raw.length >= 2) {
+            const opcode = raw[0] & 0x0f;
+            let len = raw[1] & 0x7f;
+            let offset = 2;
+            if (len === 126) {
+              if (raw.length < 4) break;
+              len = raw.readUInt16BE(2);
+              offset = 4;
+            }
+            if (raw.length < offset + len) break;
+            const payload = raw.subarray(offset, offset + len);
+            raw = raw.subarray(offset + len);
+            if (opcode === 0x8 && payload.length >= 2) {
+              sock.destroy();
+              resolve(payload.readUInt16BE(0));
+              return;
+            }
+          }
+        });
+        sock.on('error', reject);
+      });
+      expect(unmaskedCloseCode).toBe(1002);
+
+      // 4. Oversized (>64 KiB) WebSocket frame -> server sends Close 1009
+      const oversizedCloseCode = await new Promise<number>((resolve, reject) => {
+        const key = Buffer.from('oversized-ws-test').toString('base64');
+        const sock = net.createConnection({ host: '127.0.0.1', port: container.port }, () => {
+          sock.write(
+            [
+              'GET /ws/telemetry HTTP/1.1',
+              `Host: 127.0.0.1:${container.port}`,
+              'Upgrade: websocket',
+              'Connection: Upgrade',
+              `Sec-WebSocket-Key: ${key}`,
+              'Sec-WebSocket-Version: 13',
+              '',
+              '',
+            ].join('\r\n')
+          );
+        });
+        let raw = Buffer.alloc(0);
+        let handshakeDone = false;
+        sock.on('data', (chunk) => {
+          raw = Buffer.concat([raw, chunk]);
+          if (!handshakeDone) {
+            const idx = raw.indexOf('\r\n\r\n');
+            if (idx === -1) return;
+            handshakeDone = true;
+            raw = raw.subarray(idx + 4);
+            // Send masked 127-bit length header declaring 131072 bytes (>64 KiB)
+            const hdr = Buffer.alloc(14);
+            hdr[0] = 0x81;
+            hdr[1] = 0x80 | 127;
+            hdr.writeBigUInt64BE(BigInt(131072), 2);
+            sock.write(hdr);
+          }
+          while (raw.length >= 2) {
+            const opcode = raw[0] & 0x0f;
+            let len = raw[1] & 0x7f;
+            let offset = 2;
+            if (len === 126) {
+              if (raw.length < 4) break;
+              len = raw.readUInt16BE(2);
+              offset = 4;
+            }
+            if (raw.length < offset + len) break;
+            const payload = raw.subarray(offset, offset + len);
+            raw = raw.subarray(offset + len);
+            if (opcode === 0x8 && payload.length >= 2) {
+              sock.destroy();
+              resolve(payload.readUInt16BE(0));
+              return;
+            }
+          }
+        });
+        sock.on('error', reject);
+      });
+      expect(oversizedCloseCode).toBe(1009);
+
+      // 5. Ping (0x9 -> Pong 0xA) + fragmented text frames (0x1 FIN=0 + 0x0 FIN=1) + Close (0x8)
+      const wsResult = await new Promise<{ gotPong: boolean; ackText: string; closeCode: number }>((resolve, reject) => {
+        const key = Buffer.from('ping-frag-ws-test').toString('base64');
+        const makeMasked = (fin: boolean, opcode: number, payload: Buffer) => {
+          const mask = Buffer.from([5, 6, 7, 8]);
+          const hdr = Buffer.alloc(6);
+          hdr[0] = (fin ? 0x80 : 0x00) | opcode;
+          hdr[1] = 0x80 | payload.length;
+          mask.copy(hdr, 2);
+          const masked = Buffer.alloc(payload.length);
+          for (let i = 0; i < payload.length; i += 1) masked[i] = payload[i] ^ mask[i % 4];
+          return Buffer.concat([hdr, masked]);
+        };
+        const sock = net.createConnection({ host: '127.0.0.1', port: container.port }, () => {
+          sock.write(
+            [
+              'GET /ws/telemetry HTTP/1.1',
+              `Host: 127.0.0.1:${container.port}`,
+              'Upgrade: websocket',
+              'Connection: Upgrade',
+              `Sec-WebSocket-Key: ${key}`,
+              'Sec-WebSocket-Version: 13',
+              '',
+              '',
+            ].join('\r\n')
+          );
+        });
+        let raw = Buffer.alloc(0);
+        let handshakeDone = false;
+        let gotPong = false;
+        let ackText = '';
+        sock.on('data', (chunk) => {
+          raw = Buffer.concat([raw, chunk]);
+          if (!handshakeDone) {
+            const idx = raw.indexOf('\r\n\r\n');
+            if (idx === -1) return;
+            handshakeDone = true;
+            raw = raw.subarray(idx + 4);
+            sock.write(makeMasked(true, 0x9, Buffer.from('hb')));
+            sock.write(makeMasked(false, 0x1, Buffer.from('frag-')));
+            sock.write(makeMasked(true, 0x0, Buffer.from('ok')));
+            sock.write(makeMasked(true, 0x8, Buffer.from([0x03, 0xe8])));
+          }
+          while (raw.length >= 2) {
+            const opcode = raw[0] & 0x0f;
+            let len = raw[1] & 0x7f;
+            let offset = 2;
+            if (len === 126) {
+              if (raw.length < 4) break;
+              len = raw.readUInt16BE(2);
+              offset = 4;
+            }
+            if (raw.length < offset + len) break;
+            const payload = raw.subarray(offset, offset + len);
+            raw = raw.subarray(offset + len);
+            if (opcode === 0xa && payload.toString('utf8') === 'hb') gotPong = true;
+            if (opcode === 0x1 && payload.toString('utf8').includes('telemetry.ack')) {
+              ackText = payload.toString('utf8');
+            }
+            if (opcode === 0x8 && payload.length >= 2) {
+              const code = payload.readUInt16BE(0);
+              sock.destroy();
+              resolve({ gotPong, ackText, closeCode: code });
+              return;
+            }
+          }
+        });
+        sock.on('error', reject);
+      });
+      expect(wsResult.gotPong).toBe(true);
+      expect(wsResult.ackText).toContain('frag-ok');
+      expect(wsResult.closeCode).toBe(1000);
+
+      // 6. Non-ASCII Chinese path CLI invocation starts listening instead of silent exit 0
+      const cliOutput = await new Promise<string>((resolve, reject) => {
+        const child = spawn(process.execPath, ['scripts/container-server.mjs'], {
+          cwd: path.resolve(__dirname, '..'),
+          env: { ...process.env, PORT: '0' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let out = '';
+        const timer = setTimeout(() => {
+          child.kill('SIGTERM');
+          reject(new Error(`Timed out waiting for container-server.mjs stdout: ${out}`));
+        }, 5000);
+        child.stdout.on('data', (chunk) => {
+          out += chunk.toString();
+          if (out.includes('listening on')) {
+            clearTimeout(timer);
+            child.kill('SIGTERM');
+            resolve(out);
+          }
+        });
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          if (!out.includes('listening on')) {
+            reject(new Error(`container-server.mjs exited early (${code}): ${out}`));
+          }
+        });
+      });
+      expect(cliOutput).toContain('Meridian Mesh container server listening on');
+    } finally {
+      await container.close();
+      await staticSrv.close();
+    }
+  });
+
+  it('[C6] refuses VERIFIED on bridge error, outputs 5 EU-AI-Act clauses without NIST-GV-1.3 leak, evaluates Veritas FAIL/REVIEW, and styles statuses dynamically', async () => {
+    const hubServer = await startStaticCorsServer(PUBLIC_DIR, '127.0.0.1', 0);
+    const veritasServer = await startStaticCorsServer(VERITAS_DIR, 'localhost', 0);
+    const kestrelServer = await startStaticCorsServer(KESTREL_DIR, '127.0.0.1', 0);
+
+    try {
+      // 1. Bridge non-timeout error must seal FAILED_CLOSED (never VERIFIED)
+      const failingEngine = new MeridianMeshEngine({
+        baseUrl: `${hubServer.origin}/`,
+        fetchImpl: createAllowlistedTestFetch([veritasServer.origin, kestrelServer.origin]),
+        peerUrlOverride: `${veritasServer.origin}/veritas_compliance_peer`,
+        kestrelUrlOverride: `${kestrelServer.origin}/kestrel_provenance_peer`,
+        bridgeTransport: async (req) => ({
+          ok: false,
+          transport: 'error',
+          bridgeUrl: req.bridgeUrl,
+          actionName: req.actionName,
+          catalogCount: 0,
+          catalogNames: [],
+          error: 'Simulated non-timeout schema rejection',
+          durationMs: 4,
+        }),
+      });
+      await failingEngine.loadCallerNode();
+      const failProp = failingEngine.compileProposal('Audit EU AI Act', DEFAULT_INFERENCE_PROFILE);
+      const failOutcome = await failingEngine.executeProposal(failProp, 'allow-once', DEFAULT_INFERENCE_PROFILE);
+      expect(failOutcome.status).toBe('error');
+      expect(failOutcome.receipt?.verdictStatus).toBe('FAILED_CLOSED');
+      expect(failOutcome.receipt?.hopReceipts[0].status).toBe('error');
+
+      // 2. EU AI Act Art. 50 preset containing "Kestrel Provenance Peer" must emit 5 Veritas EU AI Act / OAW clauses & ZERO NIST-GV-1.3
+      const okEngine = new MeridianMeshEngine({
+        baseUrl: `${hubServer.origin}/`,
+        fetchImpl: createAllowlistedTestFetch([veritasServer.origin, kestrelServer.origin]),
+        peerUrlOverride: `${veritasServer.origin}/veritas_compliance_peer`,
+        kestrelUrlOverride: `${kestrelServer.origin}/kestrel_provenance_peer`,
+      });
+      await okEngine.loadCallerNode();
+      const euPresetIntent =
+        'Audit our EU AI Act Art. 50 transparency dossier across Veritas Compliance Peer and Kestrel Provenance Peer and issue a verifiable receipt';
+      const euProp = okEngine.compileProposal(euPresetIntent, DEFAULT_INFERENCE_PROFILE);
+      const euOutcome = await okEngine.executeProposal(euProp, 'allow-once', DEFAULT_INFERENCE_PROFILE);
+      expect(euOutcome.status).toBe('verified');
+      const ids = euOutcome.findings.map((f) => f.clauseId);
+      expect(ids).toContain('EU-AI-50.2');
+      expect(ids).toContain('EU-AI-53.1');
+      expect(ids).toContain('OAW-MVP03-3.2');
+      expect(ids).toContain('OAW-MVP03-4.1');
+      expect(ids).toContain('OAW-MVP03-5.1');
+      expect(ids).toContain('SLSA-L2-PROVENANCE');
+      expect(ids).toContain('SBOM-CDX-1.6');
+      expect(ids).not.toContain('NIST-GV-1.3');
+
+      // 3. Veritas bridge-actions.js evaluates deterministic FAIL/REVIEW for high-risk missing evidence
+      const veritasMod = await import('../public/peers/veritas/bridge/bridge-actions.js');
+      let matrixExec!: (a: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      veritasMod.registerActions({
+        register(def: { name: string; execute: (a: Record<string, unknown>) => Promise<Record<string, unknown>> }) {
+          if (def.name === 'check_clause_matrix') matrixExec = def.execute;
+        },
+      });
+      const highRiskFail = await matrixExec({
+        claims: 'High-risk clinical EU AI Act Art. 50 model without transparency dossier',
+        riskLevel: 'high',
+        evidence: {
+          transparencyDossier: false,
+          machineReadableMarking: false,
+          humanOversightGate: true,
+          corsIsolation: true,
+          slyDataDenyDefault: true,
+          routerIsolation: true,
+        },
+      });
+      expect(highRiskFail.ok).toBe(false);
+      expect(Number(highRiskFail.failCount)).toBeGreaterThanOrEqual(2);
+
+      // 4. ExecutionReceiptStage renders distinct clause-pass / clause-review / clause-fail classes
+      const stageHtml = renderToStaticMarkup(
+        createElement(ExecutionReceiptStage, {
+          outcome: {
+            ...euOutcome,
+            findings: [
+              { clauseId: 'C-PASS', framework: 'EU', title: 'P', status: 'PASS', sourcePeer: 'veritas', evidence: 'ok' },
+              { clauseId: 'C-REV', framework: 'EU', title: 'R', status: 'REVIEW', sourcePeer: 'veritas', evidence: 'check' },
+              { clauseId: 'C-FAIL', framework: 'EU', title: 'F', status: 'FAIL', sourcePeer: 'veritas', evidence: 'bad' },
+            ],
+          },
+          probes: {},
+          onRunProbe: () => undefined,
+          onRequestExportReceipt: () => undefined,
+          onExportMarkdownAudit: () => undefined,
+          exportStatusMessage: null,
+        })
+      );
+      expect(stageHtml).toContain('class="clause-pass"');
+      expect(stageHtml).toContain('class="clause-review"');
+      expect(stageHtml).toContain('class="clause-fail"');
+    } finally {
+      await hubServer.close();
+      await veritasServer.close();
+      await kestrelServer.close();
+    }
+  });
+
+  it('[Minor] verifies render.yaml has no invalid Docker headers block and mux-human-narration.mjs CLI supports --help & --audio/--out', async () => {
+    const repoRoot = path.resolve(__dirname, '..');
+    const renderYaml = readFileSync(path.join(repoRoot, 'render.yaml'), 'utf8');
+    expect(renderYaml).toContain('runtime: docker');
+    expect(renderYaml).not.toMatch(/^\s*headers:/m);
+
+    const helpOut = await new Promise<{ code: number; stdout: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(repoRoot, 'scripts', 'mux-human-narration.mjs'), '--help'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += String(chunk);
+      });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code: code ?? -1, stdout }));
+    });
+    expect(helpOut.code).toBe(0);
+    expect(helpOut.stdout).toContain('--audio');
+    expect(helpOut.stdout).toContain('--out');
+  });
+
+  it('[C2 & C5] verifies all 3 bridge-bootstrap.js files declare nsdeploy-actions-v1 protocol & MessageChannel replay guards', () => {
+    const bootstrapPaths = [
+      path.join(PUBLIC_DIR, 'bridge', 'bridge-bootstrap.js'),
+      path.join(VERITAS_DIR, 'bridge', 'bridge-bootstrap.js'),
+      path.join(KESTREL_DIR, 'bridge', 'bridge-bootstrap.js'),
+    ];
+    for (const filePath of bootstrapPaths) {
+      const src = readFileSync(filePath, 'utf8');
+      expect(src).toContain("'nsdeploy-actions-v1'");
+      expect(src).toContain('seenRequestIds');
+      expect(src).toContain('event.ports');
+      expect(src).toContain('validateData');
+    }
+    const bridgeCallerSrc = readFileSync(path.join(path.resolve(__dirname, '..'), 'src', 'runtime', 'actionBridge.ts'), 'utf8');
+    expect(bridgeCallerSrc).toContain('MessageChannel');
+    expect(bridgeCallerSrc).toContain('nsdeploy-actions-v1');
   });
 });

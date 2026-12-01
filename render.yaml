@@ -12,19 +12,3 @@ services:
         value: production
       - key: PORT
         value: "8080"
-    headers:
-      - path: /agent-manifest.json
-        name: Access-Control-Allow-Origin
-        value: "*"
-      - path: /*.network.json
-        name: Access-Control-Allow-Origin
-        value: "*"
-      - path: /links.json
-        name: Access-Control-Allow-Origin
-        value: "*"
-      - path: /.well-known/*
-        name: Access-Control-Allow-Origin
-        value: "*"
-      - path: /peers/*
-        name: Access-Control-Allow-Origin
-        value: "*"

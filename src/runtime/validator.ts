@@ -276,8 +276,7 @@ function safeOriginList(entries?: string[]): Set<string> {
 export function isPeerAllowedByPolicy(
   peerUrl: string,
   callerOrigin: string,
-  manifest: AgentManifest,
-  runtimeAllowedOrigins: Set<string> = new Set()
+  manifest: AgentManifest
 ): { allowed: boolean; reason: string } {
   let parsed: URL;
   try {
@@ -315,7 +314,7 @@ export function isPeerAllowedByPolicy(
   }
 
   const allowlist = safeOriginList(manifest.allowed_peers);
-  if (allowlist.has(parsed.origin) || runtimeAllowedOrigins.has(parsed.origin)) {
+  if (allowlist.has(parsed.origin)) {
     return { allowed: true, reason: 'Origin matched allowed_peers policy.' };
   }
 

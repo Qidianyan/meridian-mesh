@@ -175,6 +175,14 @@ export function maskApiKey(key: string): string {
   return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
 }
 
+export interface BridgeReturnedClause {
+  clauseId: string;
+  framework: string;
+  title: string;
+  status: 'PASS' | 'REVIEW' | 'FAIL';
+  evidence?: string;
+}
+
 export interface GroundedVeritasSignals {
   intent: string;
   peerOrigin: string;
@@ -189,20 +197,28 @@ export interface GroundedVeritasSignals {
   bridgeOk: boolean;
   bridgeTransport: string;
   bridgeSummary?: string;
+  bridgeFindings?: BridgeReturnedClause[];
   a2aCardValid: boolean;
   peerManifestSha256: string;
+}
+
+function stripPeerBrandTokens(intent: string): string {
+  return intent
+    .replace(/\b(?:veritas\s+compliance\s+peer|kestrel\s+provenance\s+peer|meridian\s+research\s+hub)\b/gi, ' ')
+    .toLowerCase();
 }
 
 /**
  * Computes Veritas regulatory & MVP 0.3 findings strictly from live runtime evidence
  * (real consent decision, zero-auth CORS fetch verification, sly_data partition check,
  * prompt-injection scan, A2A card check, and real ActionBridge IPC output).
- * Never emits hardcoded blind PASS when a real invariant failed.
+ * Never emits hardcoded blind PASS when a real invariant or bridge clause failed,
+ * and never lets peer brand names ("Kestrel Provenance Peer") hijack EU AI Act clauses.
  */
 export function evaluateGroundedComplianceClauses(
   signals: GroundedVeritasSignals
 ): ComplianceFinding[] {
-  const lowered = signals.intent.toLowerCase();
+  const subjectText = stripPeerBrandTokens(signals.intent);
   const hasVeritasKeys =
     signals.forwardedSlyKeys.includes('audit_scope') &&
     signals.forwardedSlyKeys.includes('jurisdiction');
@@ -213,55 +229,51 @@ export function evaluateGroundedComplianceClauses(
     /^(session_token|visitor_email|internal_budget_cap|byok_api_key)$/i.test(k)
   );
   const slyFirewallOk = hasVeritasKeys && !leakedKestrelKeys && !leakedSecret;
-
-  const findings: ComplianceFinding[] = [
-    {
-      clauseId: 'OAW-MVP03-3.2',
-      framework: 'Open Agentic Web MVP 0.3',
-      title: 'Exact network resolution & pre-contact visitor consent',
-      status: signals.consentGranted && signals.exactNetworkMatched ? 'PASS' : 'FAIL',
-      sourcePeer: signals.peerNetworkName,
-      evidence:
-        signals.consentGranted && signals.exactNetworkMatched
-          ? `Peer origin ${signals.peerOrigin} contacted strictly post-consent; exact network '${signals.peerNetworkName}' matched (manifest SHA-256 ${signals.peerManifestSha256.slice(0, 12)}…).`
-          : 'Pre-contact consent or exact manifest network resolution failed.',
-    },
-    {
-      clauseId: 'OAW-MVP03-4.1',
-      framework: 'Open Agentic Web MVP 0.3',
-      title: 'Router-only disclosure & zero peer credential leakage',
-      status: signals.peerAuthHeaderAbsent ? 'PASS' : 'FAIL',
-      sourcePeer: signals.peerNetworkName,
-      evidence: signals.peerAuthHeaderAbsent
-        ? `Caller browser enforced active inference routing; peer advisory router (${signals.peerRouterIgnored}) ignored with zero Authorization headers sent.`
-        : 'Authorization header detected on peer request!',
-    },
-    {
-      clauseId: 'OAW-MVP03-5.1',
-      framework: 'Open Agentic Web MVP 0.3',
-      title: 'Destination-scoped sly_data private context firewall',
-      status: slyFirewallOk ? 'PASS' : 'FAIL',
-      sourcePeer: signals.peerNetworkName,
-      evidence: slyFirewallOk
-        ? `Veritas received only (${signals.forwardedSlyKeys.join(', ')}); ${signals.blockedSlyKeys.length} non-allowlisted keys & caller secrets stripped.`
-        : `Unexpected sly_data boundary violation: forwarded=[${signals.forwardedSlyKeys.join(', ')}].`,
-    },
-  ];
-
   const provenanceOk = signals.injectionClean && signals.bridgeOk;
-  if (lowered.includes('supply') || lowered.includes('provenance') || lowered.includes('nist')) {
-    findings.unshift({
-      clauseId: 'NIST-GV-1.3',
-      framework: 'NIST AI RMF',
-      title: 'Human-owned accountability & bounded cross-boundary delegation',
-      status: signals.consentGranted && signals.injectionClean && signals.bridgeOk ? 'PASS' : 'REVIEW',
-      sourcePeer: signals.peerNetworkName,
-      evidence: signals.bridgeOk
-        ? `Bridge (${signals.bridgeTransport}) verified ${signals.bridgeSummary ?? 'clause matrix'}; prompt-injection scan=${signals.injectionClean ? 'clean' : 'flagged'}.`
-        : `Peer action bridge (${signals.bridgeTransport}) did not complete cleanly.`,
-    });
-  } else {
-    findings.unshift(
+
+  const runtimeByClause = new Map<string, ComplianceFinding>([
+    [
+      'OAW-MVP03-3.2',
+      {
+        clauseId: 'OAW-MVP03-3.2',
+        framework: 'Open Agentic Web MVP 0.3',
+        title: 'Exact network resolution & pre-contact visitor consent',
+        status: signals.consentGranted && signals.exactNetworkMatched ? 'PASS' : 'FAIL',
+        sourcePeer: signals.peerNetworkName,
+        evidence:
+          signals.consentGranted && signals.exactNetworkMatched
+            ? `Peer origin ${signals.peerOrigin} contacted strictly post-consent; exact network '${signals.peerNetworkName}' matched (manifest SHA-256 ${signals.peerManifestSha256.slice(0, 12)}…).`
+            : 'Pre-contact consent or exact manifest network resolution failed.',
+      },
+    ],
+    [
+      'OAW-MVP03-4.1',
+      {
+        clauseId: 'OAW-MVP03-4.1',
+        framework: 'Open Agentic Web MVP 0.3',
+        title: 'Router-only disclosure & zero peer credential leakage',
+        status: signals.peerAuthHeaderAbsent ? 'PASS' : 'FAIL',
+        sourcePeer: signals.peerNetworkName,
+        evidence: signals.peerAuthHeaderAbsent
+          ? `Caller browser enforced active inference routing; peer advisory router (${signals.peerRouterIgnored}) ignored with zero Authorization headers sent.`
+          : 'Authorization header detected on peer request!',
+      },
+    ],
+    [
+      'OAW-MVP03-5.1',
+      {
+        clauseId: 'OAW-MVP03-5.1',
+        framework: 'Open Agentic Web MVP 0.3',
+        title: 'Destination-scoped sly_data private context firewall',
+        status: slyFirewallOk ? 'PASS' : 'FAIL',
+        sourcePeer: signals.peerNetworkName,
+        evidence: slyFirewallOk
+          ? `Veritas received only (${signals.forwardedSlyKeys.join(', ')}); ${signals.blockedSlyKeys.length} non-allowlisted keys & caller secrets stripped.`
+          : `Unexpected sly_data boundary violation: forwarded=[${signals.forwardedSlyKeys.join(', ')}].`,
+      },
+    ],
+    [
+      'EU-AI-50.2',
       {
         clauseId: 'EU-AI-50.2',
         framework: 'EU AI Act',
@@ -272,6 +284,9 @@ export function evaluateGroundedComplianceClauses(
           ? `Verified A2A card (${signals.a2aCardValid ? 'present' : 'optional'}) & Veritas ${signals.bridgeTransport} bridge (${signals.bridgeSummary ?? 'clause matrix'}) sealed under ECDSA P-256.`
           : `Provenance verification incomplete: bridge=${signals.bridgeTransport}, injectionClean=${signals.injectionClean}.`,
       },
+    ],
+    [
+      'EU-AI-53.1',
       {
         clauseId: 'EU-AI-53.1',
         framework: 'EU AI Act',
@@ -281,8 +296,72 @@ export function evaluateGroundedComplianceClauses(
         evidence: signals.injectionClean
           ? 'Declarative Neuro SAN JSON graph passed schema validation, max_steps bounds, and untrusted-instruction injection firewall.'
           : 'Untrusted-instruction injection firewall flagged unsafe directives in peer network.',
-      }
-    );
+      },
+    ],
+    [
+      'NIST-GV-1.3',
+      {
+        clauseId: 'NIST-GV-1.3',
+        framework: 'NIST AI RMF',
+        title: 'Human-owned accountability & bounded cross-boundary delegation',
+        status: signals.consentGranted && signals.injectionClean && signals.bridgeOk ? 'PASS' : 'REVIEW',
+        sourcePeer: signals.peerNetworkName,
+        evidence: signals.bridgeOk
+          ? `Bridge (${signals.bridgeTransport}) verified ${signals.bridgeSummary ?? 'clause matrix'}; prompt-injection scan=${signals.injectionClean ? 'clean' : 'flagged'}.`
+          : `Peer action bridge (${signals.bridgeTransport}) did not complete cleanly.`,
+      },
+    ],
+  ]);
+
+  // If the Veritas Action Bridge returned concrete evaluated clauses, preserve them faithfully
+  // and combine any runtime fail-closed status escalations rather than discarding bridge clauses.
+  if (Array.isArray(signals.bridgeFindings) && signals.bridgeFindings.length > 0) {
+    return signals.bridgeFindings.map((bf) => {
+      const runtimeMatch = runtimeByClause.get(bf.clauseId);
+      const bridgeStatus = bf.status === 'FAIL' || bf.status === 'REVIEW' ? bf.status : 'PASS';
+      const runtimeStatus = runtimeMatch?.status ?? 'PASS';
+      const finalStatus: ComplianceFinding['status'] =
+        bridgeStatus === 'FAIL' || runtimeStatus === 'FAIL'
+          ? 'FAIL'
+          : bridgeStatus === 'REVIEW' || runtimeStatus === 'REVIEW'
+            ? 'REVIEW'
+            : 'PASS';
+
+      const evidence =
+        bridgeStatus !== 'PASS' && bf.evidence
+          ? `Veritas bridge (${signals.bridgeTransport}): ${bf.evidence}`
+          : runtimeStatus !== 'PASS' && runtimeMatch
+            ? runtimeMatch.evidence
+            : runtimeMatch
+              ? runtimeMatch.evidence
+              : `Veritas bridge (${signals.bridgeTransport}): ${bf.evidence ?? bf.title}`;
+
+      return {
+        clauseId: bf.clauseId,
+        framework: bf.framework,
+        title: bf.title,
+        status: finalStatus,
+        sourcePeer: signals.peerNetworkName,
+        evidence,
+      };
+    });
+  }
+
+  const wantsEuAiAct = /\b(?:eu\s*ai\s*act|art\.?\s*50|art\.?\s*53|transparency)\b/i.test(subjectText);
+  const wantsNistSupply =
+    /\b(?:supply-chain|supply\s+chain|sbom|nist)\b/i.test(subjectText) ||
+    (!wantsEuAiAct && /\bprovenance\b/i.test(subjectText));
+
+  const findings: ComplianceFinding[] = [
+    runtimeByClause.get('OAW-MVP03-3.2')!,
+    runtimeByClause.get('OAW-MVP03-4.1')!,
+    runtimeByClause.get('OAW-MVP03-5.1')!,
+  ];
+
+  if (wantsEuAiAct || !wantsNistSupply) {
+    findings.unshift(runtimeByClause.get('EU-AI-50.2')!, runtimeByClause.get('EU-AI-53.1')!);
+  } else {
+    findings.unshift(runtimeByClause.get('NIST-GV-1.3')!);
   }
 
   return findings;

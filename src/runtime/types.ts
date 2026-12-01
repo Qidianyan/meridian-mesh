@@ -224,7 +224,7 @@ export interface BridgeActionDescriptor {
 
 export interface BridgeInvocationOutcome {
   ok: boolean;
-  transport: 'iframe-ipc' | 'http-bridge-verified' | 'unavailable' | 'timeout' | 'error';
+  transport: 'iframe-ipc' | 'http-bridge-verified' | 'http-mcp' | 'unavailable' | 'timeout' | 'error';
   bridgeUrl: string;
   actionName: string;
   catalogCount: number;
@@ -354,6 +354,7 @@ export interface ComplianceFinding {
 
 export interface PeerHopReceipt {
   hopIndex: number;
+  parentReceiptHash?: string;
   peerLabel: string;
   peerNetwork: string;
   peerOrigin: string;
@@ -363,7 +364,7 @@ export interface PeerHopReceipt {
   peerNetworkSha256: string;
   slyDataForwardedKeys: string[];
   slyDataBlockedKeys: string[];
-  bridgeTransport?: 'iframe-ipc' | 'http-bridge-verified' | 'not-run';
+  bridgeTransport?: 'iframe-ipc' | 'http-bridge-verified' | 'http-mcp' | 'not-run';
   bridgeActionsExecuted?: string[];
   pinStatus?: 'pinned-new' | 'pinned-match' | 'pin-drift' | 'not-pinned';
   injectionScanClean?: boolean;

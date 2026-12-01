@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react';
-import { createTamperedReceiptCopy, verifyReceiptIntegrity } from '../runtime/receipt';
+import {
+  createTamperedReceiptCopy,
+  verifyReceiptIntegrity,
+  type TrustedSignersInput,
+} from '../runtime/receipt';
 import type { ConformanceProbeResult, ExecutionOutcome } from '../runtime/types';
 
 interface ExecutionReceiptStageProps {
   outcome: ExecutionOutcome | null;
+  trustedSigners?: TrustedSignersInput | null;
   probes: Record<string, ConformanceProbeResult>;
   onRunProbe: (
     kind:
@@ -92,6 +97,7 @@ const PROBE_CARDS: Array<{
 
 export function ExecutionReceiptStage({
   outcome,
+  trustedSigners,
   probes,
   onRunProbe,
   onRequestExportReceipt,
@@ -116,7 +122,7 @@ export function ExecutionReceiptStage({
 
   const handleVerifyDigest = async () => {
     if (!activeReceipt) return;
-    const check = await verifyReceiptIntegrity(activeReceipt);
+    const check = await verifyReceiptIntegrity(activeReceipt, trustedSigners ?? undefined);
     if (check.valid) {
       setVerifyState({
         kind: 'ok',
@@ -136,7 +142,7 @@ export function ExecutionReceiptStage({
       const tampered = createTamperedReceiptCopy(outcome.receipt);
       setTamperedActive(true);
       onTamperStateChange?.(true);
-      const check = await verifyReceiptIntegrity(tampered);
+      const check = await verifyReceiptIntegrity(tampered, trustedSigners ?? undefined);
       setVerifyState({
         kind: 'tampered',
         text: `Tamper detected · Digest & ECDSA mismatch! Altered verdictId to ${tampered.verdictId}: expected ${check.expected.slice(0, 12)}…, computed ${check.computed.slice(0, 12)}….`,
@@ -144,7 +150,7 @@ export function ExecutionReceiptStage({
     } else {
       setTamperedActive(false);
       onTamperStateChange?.(false);
-      const check = await verifyReceiptIntegrity(outcome.receipt);
+      const check = await verifyReceiptIntegrity(outcome.receipt, trustedSigners ?? undefined);
       setVerifyState({
         kind: 'ok',
         text: `Sealed receipt restored · SHA-256 & ECDSA P-256 verified cleanly (${check.computed.slice(0, 14)}…).`,
@@ -224,7 +230,18 @@ export function ExecutionReceiptStage({
                           <td className="peer-cell" title={peerBadge.fullTitle} data-testid="finding-peer-cell">
                             {peerBadge.shortLabel}
                           </td>
-                          <td className="clause-pass">{finding.status}</td>
+                          <td
+                            className={
+                              finding.status === 'PASS'
+                                ? 'clause-pass'
+                                : finding.status === 'REVIEW'
+                                  ? 'clause-review'
+                                  : 'clause-fail'
+                            }
+                            data-testid={`finding-status-${finding.clauseId}`}
+                          >
+                            {finding.status}
+                          </td>
                           <td>{finding.evidence}</td>
                         </tr>
                       );

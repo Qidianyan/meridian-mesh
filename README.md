@@ -1,21 +1,22 @@
 # Meridian Mesh
 
-**Zero-mock, browser-native Open Agentic Web (MVP Profile 0.3) 3-node multi-hop compliance & provenance mesh with cross-origin `iframe-ipc` bridges, `ECDSA-P256-SHA256` verifiable receipts, manifest `PeerPinGuard`, `Prompt-Injection Shield`, 10-check Spec Auditor, and Streamable HTTP `MCP 2025-06-18` support.**
+**Zero-mock, browser-native Open Agentic Web (MVP Profile 0.3) 3-node multi-hop compliance & provenance mesh with Cognizant `nsdeploy-actions-v1` `MessageChannel` bridges, non-exportable `ECDSA-P256-SHA256` trusted-anchor receipts, manifest `PeerPinGuard`, `Prompt-Injection Shield`, 10-check Spec Auditor, and Streamable HTTP `MCP 2025-06-18` support.**
 
-Meridian Mesh publishes **three** interoperable CORS-enabled agentic sites — **Meridian Research Hub** (caller node), **Veritas Compliance Peer** (Hop 1 EU AI Act / NIST auditor), and **Kestrel Provenance Peer** (Hop 2 SLSA L2 / CycloneDX 1.6 attestor) — paired with a browser ES Module runtime (`runtime.js`) deployable either 100% statically (`_headers`) or via a single-command multi-stage Node 22 Docker container (`Dockerfile` + `render.yaml` with `/healthz`, `POST /mcp`, and `GET /ws/telemetry`).
+Meridian Mesh publishes **three** interoperable CORS-enabled agentic sites — **Meridian Research Hub** (caller node), **Veritas Compliance Peer** (Hop 1 EU AI Act Art. 50/53 + OAW MVP 0.3 auditor), and **Kestrel Provenance Peer** (Hop 2 SLSA L2 / CycloneDX 1.6 attestor) — paired with a browser ES Module runtime (`runtime.js`) deployable either 100% statically (`_headers`) or via a single-command multi-stage Node 22 Docker container (`Dockerfile` + `render.yaml` with `/healthz`, `POST /mcp`, and `GET /ws/telemetry`).
 
 ## Core Capabilities
 
 - **Live 3-Node Federated Trust Boundary SVG (`FederatedTopologyDiagram.tsx`):** Custom zero-dependency Warm Bauhaus inline SVG (`Meridian Hub [BYOK Locked] -> Gate 1 [audit_scope, jurisdiction] -> Veritas Peer -> Gate 2 [artifact_hash, sbom_format] -> Kestrel Peer -> Local ECDSA + SHA-256 Receipt`) synchronized in real time (`idle`, `awaiting-consent`, `verified`, `partial`, `declined`, `tampered`, `error`), with desktop horizontal (`1120×172`) and mobile vertical (`340×468`) variants.
-- **Genuine Cross-Origin `iframe-ipc` Action Bridges (`actionBridge.ts` & `public/bridge/`):** Executes real hidden peer `<iframe>` read actions (`Veritas` `check_clause_matrix`, `Kestrel` `verify_artifact_provenance`) with strict `event.origin === expectedOrigin` and `event.source === iframe.contentWindow` verification over `MessageChannel` / `postMessage` (plus CORS-verified headless fallback).
+- **Genuine Cross-Origin `nsdeploy-actions-v1` Bridges (`actionBridge.ts` & `public/bridge/`):** Executes real hidden peer `<iframe>` read actions (`Veritas` `check_clause_matrix`, `Kestrel` `verify_artifact_provenance`) over Cognizant's official `nsdeploy-actions-v1` `MessageChannel` (`ready -> connect -> catalog -> execute` with replay protection and JSON Schema validation), strictly pinning `event.origin` and `event.source`, plus a zero-exec (`verify-only`, never executing downloaded JS) headless artifact & static evaluator fallback.
 - **Per-Hop Consent, Destination-Scoped `sly_data`, `PeerPinGuard` & `Prompt-Injection Shield`:**
   - **Veritas Compliance Peer** receives only `audit_scope, jurisdiction` (blocks `artifact_hash, sbom_format` and all caller secrets).
   - **Kestrel Provenance Peer** receives only `artifact_hash, sbom_format` (blocks `audit_scope, jurisdiction` and all caller secrets).
+  - **Closed-Policy & MCP Consent Gates:** `agent-manifest.json` stays `peer_policy: closed` with zero runtime `?peer=` origin allowlist escalation (`403` security audit logged on unauthorized peer URLs), and non-same-origin MCP discovery/calls require explicit native `<dialog>` confirmation.
   - **`PeerPinGuard` (`pinGuard.ts`):** Pins peer manifest SHA-256 hashes across sessions (`meridian_mesh_peer_pins_v1`), auto-revokes cached session trust on `pin-drift`, and surfaces explicit pin-drift warnings inside `<dialog>` consent gates.
   - **`Prompt-Injection Shield` (`injectionGuard.ts`):** Scans `.network.json` (`metadata`, `commondefs`, `tools[].instructions`, `tools[].function`) and A2A `agent-card.json` files for override/exfiltration/script/Bidi attacks (`INJ-001..005`) fail-closed before execution.
-- **Cryptographic `ECDSA-P256-SHA256` + `SHA-256` Receipts & Forged-Hash Detection (`receipt.ts`):**
-  - Seals canonical `SHA-256` digests, per-hop `delegationSignature` strings, and Web Crypto `ECDSA-P256-SHA256` signatures (`signerPublicKeyJwk`).
-  - Catches both 1-character mutations and **recomputed-digest forgeries** (`Simulate Tamper` and `Load Forged-Hash Sample`).
+- **Cryptographic Non-Exportable `ECDSA-P256-SHA256` Receipts & Trusted-Anchor Verification (`receipt.ts`):**
+  - Generates `extractable: false` Web Crypto `ECDSA P-256` session keys, seals canonical RFC 8785 UTF-16 `SHA-256` digests paired with per-hop `parentReceiptHash` chains and mandatory `delegationSignature` tokens.
+  - Requires explicit `TrustedSignersInput` anchors (`UNTRUSTED_SIGNER_KEY` fail-closed against self-signed embedded-JWK attacks) and catches 1-character mutations, stripped hop signatures, and forged-digest payloads (`Simulate Tamper` and `Load Forged-Hash Sample`).
   - Supports **Export JSON** (gated by an MVP 0.3 §3.1 irreversible-action `<dialog>` + non-retry guard) and **Export Audit (`.md`)**.
 - **Built-In Protocol Drawer (`ProtocolDrawer.tsx`):**
   - **10-Check Live Spec Auditor:** Validates live Open Agentic Web origins over `credentials: omit` across 10 checks (including Prompt-Injection Hygiene and A2A `/.well-known/agent-card.json` discovery).
@@ -73,7 +74,7 @@ docker build -t meridian-mesh . && docker run -p 8080:8080 meridian-mesh
 ### Verification & Media Commands
 
 ```bash
-# TypeScript check + 53 Vitest (45) & Chromium Playwright (8) tests + static build
+# TypeScript check + 63 Vitest (53) & Chromium Playwright (10) tests + static build
 npm run typecheck && npm test && npm run build
 
 # Official Open Agentic Web check_partner.mjs validation across all 3 origins (0 errors)

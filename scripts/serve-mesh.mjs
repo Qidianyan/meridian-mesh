@@ -2,9 +2,11 @@
 // - Meridian Research Hub   (127.0.0.1:4173)
 // - Veritas Compliance Peer (localhost:4174)
 // - Kestrel Provenance Peer (127.0.0.1:4175)
+import { realpathSync } from 'node:fs';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import http from 'node:http';
-import { readFile, stat, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -23,9 +25,30 @@ export async function startStaticCorsServer(folder, host, port) {
   const root = await realpath(folder);
   const requestLog = [];
 
-  const server = http.createServer(async (req, res) => {
+  async function handleRequest(req, res) {
     const rawUrl = req.url || '/';
-    const urlPath = new URL(rawUrl, 'http://localhost').pathname;
+    let urlPath;
+    let decoded;
+    try {
+      urlPath = new URL(rawUrl, 'http://localhost').pathname;
+      decoded = decodeURIComponent(urlPath);
+    } catch {
+      res.writeHead(400, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end('Bad Request');
+      return;
+    }
+
+    if (decoded.includes('\0')) {
+      res.writeHead(400, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end('Bad Request');
+      return;
+    }
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
@@ -38,15 +61,17 @@ export async function startStaticCorsServer(folder, host, port) {
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { Allow: 'GET, HEAD, OPTIONS' });
+      res.writeHead(405, {
+        Allow: 'GET, HEAD, OPTIONS',
+        'Access-Control-Allow-Origin': '*',
+      });
       res.end('Method Not Allowed');
       return;
     }
 
-    const decoded = decodeURIComponent(urlPath);
     let candidate = path.resolve(root, `.${path.sep}${decoded}`);
     if (candidate !== root && !candidate.startsWith(`${root}${path.sep}`)) {
-      res.writeHead(403);
+      res.writeHead(403, { 'Access-Control-Allow-Origin': '*' });
       res.end('Forbidden');
       return;
     }
@@ -87,6 +112,20 @@ export async function startStaticCorsServer(folder, host, port) {
       res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
       res.end('Not Found');
     }
+  }
+
+  const server = http.createServer((req, res) => {
+    void handleRequest(req, res).catch(() => {
+      if (!res.headersSent) {
+        res.writeHead(500, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end('Internal Server Error');
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
   });
 
   await new Promise((resolvePromise, rejectPromise) => {
@@ -105,7 +144,16 @@ export async function startStaticCorsServer(folder, host, port) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+function isMainEntry(metaUrl) {
+  if (!process.argv[1]) return false;
+  try {
+    return pathToFileURL(realpathSync(process.argv[1])).href === metaUrl;
+  } catch {
+    return pathToFileURL(path.resolve(process.argv[1])).href === metaUrl;
+  }
+}
+
+if (isMainEntry(import.meta.url)) {
   const rootDir = path.resolve(import.meta.dirname, '..');
   const distDir = path.join(rootDir, 'dist');
   const veritasDir = path.join(distDir, 'peers', 'veritas');

@@ -8,7 +8,12 @@ import { InferenceDrawer } from './components/InferenceDrawer';
 import { INTENT_PRESETS, IntentProposalStage } from './components/IntentProposalStage';
 import { ProtocolDrawer } from './components/ProtocolDrawer';
 import { TopBar } from './components/TopBar';
-import { ExportConfirmDialog, TrustConsentDialog } from './components/TrustConsentDialog';
+import {
+  ExportConfirmDialog,
+  McpConsentDialog,
+  TrustConsentDialog,
+} from './components/TrustConsentDialog';
+import { ExecutionBudget } from './runtime/budget';
 import { MeridianMeshEngine, type LoadedCallerNode } from './runtime/engine';
 import {
   clearInferenceProfile,
@@ -16,7 +21,7 @@ import {
   resolveEffectiveRouter,
   saveInferenceProfile,
 } from './runtime/inference';
-import { formatAuditReportMarkdown } from './runtime/receipt';
+import { formatAuditReportMarkdown, type TrustedSignersInput } from './runtime/receipt';
 import type {
   ConformanceProbeResult,
   ConsentDecision,
@@ -50,10 +55,16 @@ export function App() {
     });
   }
   const inFlightRef = useRef(false);
+  const exportBudgetRef = useRef<ExecutionBudget>(
+    new ExecutionBudget({ maxSteps: 100, maxRemoteCalls: 100, maxExecutionMs: 86_400_000 })
+  );
   const consentResolverRef = useRef<((decision: ConsentDecision) => void) | null>(null);
+  const mcpConsentResolverRef = useRef<((approved: boolean) => void) | null>(null);
 
   const [callerNode, setCallerNode] = useState<LoadedCallerNode | null>(null);
+  const [trustAnchors, setTrustAnchors] = useState<TrustedSignersInput | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [policyBlockNotice, setPolicyBlockNotice] = useState<string | null>(null);
   const [inferenceProfile, setInferenceProfile] = useState<InferenceProfile>(() => loadInferenceProfile());
   const [intentInput, setIntentInput] = useState(INTENT_PRESETS[0].intent);
   const [peerMode, setPeerMode] = useState<'cohosted' | 'cross-origin' | 'custom'>(() => {
@@ -69,6 +80,7 @@ export function App() {
 
   const [proposal, setProposal] = useState<OrchestrationProposal | null>(null);
   const [consentRequest, setConsentRequest] = useState<TrustBoundaryConsentRequest | null>(null);
+  const [mcpConsentOrigin, setMcpConsentOrigin] = useState<string | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [outcome, setOutcome] = useState<ExecutionOutcome | null>(null);
   const [receiptTampered, setReceiptTampered] = useState(false);
@@ -101,10 +113,17 @@ export function App() {
     const engine = engineRef.current!;
     engine
       .loadCallerNode()
-      .then((loaded) => {
+      .then(async (loaded) => {
+        if (!active) return;
+        const anchors = await engine.getTrustAnchors();
         if (!active) return;
         setCallerNode(loaded);
+        setTrustAnchors(anchors);
         setNetworkLogs(loaded.logs);
+        const blocked = loaded.logs.filter((l) => l.artifactRole === 'audit' && l.status === 403);
+        if (blocked.length > 0) {
+          setPolicyBlockNotice(blocked.map((b) => b.note || b.url).join(' | '));
+        }
         const compiled = engine.compileProposal(INTENT_PRESETS[0].intent, inferenceProfile);
         setProposal(compiled);
       })
@@ -158,6 +177,24 @@ export function App() {
     setConsentRequest(null);
     if (resolver) {
       resolver(decision);
+    }
+  }, []);
+
+  const requestMcpConsent = useCallback(
+    (endpointOrigin: string): Promise<boolean> =>
+      new Promise<boolean>((resolve) => {
+        mcpConsentResolverRef.current = resolve;
+        setMcpConsentOrigin(endpointOrigin);
+      }),
+    []
+  );
+
+  const handleMcpConsentDecision = useCallback((approved: boolean) => {
+    const resolver = mcpConsentResolverRef.current;
+    mcpConsentResolverRef.current = null;
+    setMcpConsentOrigin(null);
+    if (resolver) {
+      resolver(approved);
     }
   }, []);
 
@@ -225,7 +262,8 @@ export function App() {
     if (!outcome?.receipt || !engineRef.current) return;
     const actionRes = await engineRef.current.executeIrreversibleExportAction(
       outcome.receipt,
-      async () => true
+      async () => true,
+      exportBudgetRef.current
     );
     if (!actionRes.ok) {
       setExportStatusMessage(actionRes.error ?? 'Irreversible export action was blocked.');
@@ -333,6 +371,15 @@ export function App() {
             <strong>Failed to load public Open Agentic Web manifest:</strong> {bootError}
           </div>
         )}
+        {policyBlockNotice && (
+          <div
+            className="verify-note tampered"
+            role="alert"
+            data-testid="policy-block-banner"
+          >
+            <strong>Closed peer_policy enforced:</strong> {policyBlockNotice}
+          </div>
+        )}
 
         <IntentProposalStage
           callerNode={callerNode}
@@ -357,6 +404,7 @@ export function App() {
 
         <ExecutionReceiptStage
           outcome={outcome}
+          trustedSigners={trustAnchors}
           probes={probes}
           onRunProbe={handleRunProbe}
           onRequestExportReceipt={() => {
@@ -383,6 +431,8 @@ export function App() {
 
       <TrustConsentDialog request={consentRequest} onDecide={handleConsentDecision} />
 
+      <McpConsentDialog endpointOrigin={mcpConsentOrigin} onDecide={handleMcpConsentDecision} />
+
       <ExportConfirmDialog
         receiptId={pendingExportReceiptId}
         digest={outcome?.receipt?.canonicalSha256 ?? ''}
@@ -394,6 +444,7 @@ export function App() {
         open={protocolDrawerOpen}
         onClose={() => setProtocolDrawerOpen(false)}
         callerNode={callerNode}
+        trustedSigners={trustAnchors}
         peerArtifacts={outcome?.peerArtifacts ?? []}
         networkLogs={networkLogs}
         currentReceipt={outcome?.receipt ?? null}
@@ -401,7 +452,7 @@ export function App() {
         veritasQuickUrl={veritasQuickUrl}
         kestrelQuickUrl={kestrelQuickUrl}
         onAuditLiveSite={(url) => engineRef.current!.auditLiveSite(url)}
-        onProbeMcpEndpoint={(url) => engineRef.current!.discoverMcpEndpoint(url)}
+        onProbeMcpEndpoint={(url) => engineRef.current!.discoverMcpEndpoint(url, requestMcpConsent)}
         onBindCustomPeer={handleBindCustomPeer}
       />
 

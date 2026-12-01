@@ -15,9 +15,17 @@ const captureMode = process.argv.includes('--capture');
 mkdirSync(shotsDir, { recursive: true });
 mkdirSync(materialsDir, { recursive: true });
 
-const hubServer = await startStaticCorsServer(distDir, '127.0.0.1', 0);
-const veritasServer = await startStaticCorsServer(veritasDir, 'localhost', 0);
-const kestrelServer = await startStaticCorsServer(kestrelDir, '127.0.0.1', 0);
+async function startWithPreferredPort(dir, host, preferredPort) {
+  try {
+    return await startStaticCorsServer(dir, host, preferredPort);
+  } catch {
+    return await startStaticCorsServer(dir, host, 0);
+  }
+}
+
+const hubServer = await startWithPreferredPort(distDir, '127.0.0.1', 4173);
+const veritasServer = await startWithPreferredPort(veritasDir, 'localhost', 4174);
+const kestrelServer = await startWithPreferredPort(kestrelDir, '127.0.0.1', 4175);
 const veritasUrl = `${veritasServer.origin}/veritas_compliance_peer`;
 const kestrelUrl = `${kestrelServer.origin}/kestrel_provenance_peer`;
 
@@ -49,11 +57,14 @@ try {
   const targetUrl = `${hubServer.origin}/?peer=${encodeURIComponent(veritasUrl)}&kestrel=${encodeURIComponent(kestrelUrl)}`;
   await page.goto(targetUrl, { waitUntil: 'networkidle' });
 
-  // 1. Verify initial render, SVG topology stage, zero clipping, and zero peer contact pre-consent
+  // 1. Verify initial render, CTA button above the 900px fold, SVG topology stage, and zero peer contact pre-consent
   await page.waitForSelector('[data-testid="orchestration-proposal"]');
   await page.waitForSelector('[data-testid="federated-topology-stage"][data-topology-status="idle"]');
   const titleText = await page.textContent('h1');
   assert(titleText && titleText.includes('Verify federated web agents'), 'Hero heading rendered');
+
+  const ctaBox = await page.locator('[data-testid="review-and-run-btn"]').boundingBox();
+  assert(ctaBox && ctaBox.y + ctaBox.height <= 900, `Expected Review & Run CTA within 900px fold, got bottom=${ctaBox ? ctaBox.y + ctaBox.height : 'null'}`);
 
   const brokenImages = await page.evaluate(() =>
     [...document.images].filter((img) => !img.complete || img.naturalWidth === 0).length
@@ -95,6 +106,16 @@ try {
   const verifiedBadge = await page.textContent('[data-testid="outcome-status-badge"]');
   assert(verifiedBadge?.includes('Verified · 3 Nodes'), `Expected Verified · 3 Nodes, got ${verifiedBadge}`);
 
+  // Prove EU AI Act Art. 50 preset renders ALL 5 Veritas EU AI Act / OAW clauses (NO NIST-GV-1.3 leak!)
+  const findingsText = (await page.textContent('[data-testid="findings-table"]')) || '';
+  assert(findingsText.includes('EU-AI-50.2'), 'Findings table must include EU-AI-50.2');
+  assert(findingsText.includes('EU-AI-53.1'), 'Findings table must include EU-AI-53.1');
+  assert(findingsText.includes('OAW-MVP03-3.2'), 'Findings table must include OAW-MVP03-3.2');
+  assert(findingsText.includes('OAW-MVP03-4.1'), 'Findings table must include OAW-MVP03-4.1');
+  assert(findingsText.includes('OAW-MVP03-5.1'), 'Findings table must include OAW-MVP03-5.1');
+  assert(findingsText.includes('SLSA-L2-PROVENANCE'), 'Findings table must include SLSA-L2-PROVENANCE');
+  assert(!findingsText.includes('NIST-GV-1.3'), 'EU AI Act Art. 50 preset must NOT leak NIST-GV-1.3');
+
   // Prove BOTH peer origins received real CORS GETs with ZERO Authorization headers
   assert(
     veritasServer.requestLog.some((r) => r.path === '/agent-manifest.json'),
@@ -130,7 +151,7 @@ try {
       };
     })
   );
-  assert(peerCells.length >= 6, `Expected >= 6 finding rows, got ${peerCells.length}`);
+  assert(peerCells.length >= 7, `Expected >= 7 finding rows, got ${peerCells.length}`);
   for (const c of peerCells) {
     assert(c.text === 'Veritas' || c.text === 'Kestrel', `Unexpected peer cell text: ${c.text}`);
     assert(c.lineCount === 1, `Peer cell wrapped onto ${c.lineCount} lines`);
@@ -150,7 +171,6 @@ try {
   assert(injProbeMsg?.includes('PASS'), `Expected PASS on prompt-injection probe, got ${injProbeMsg}`);
 
   if (captureMode) {
-    // Frame 03: Live 3-Node Federated SVG Topology (Verified) + Trace + Sticky Verified Receipt!
     await page.evaluate(() => {
       const el = document.querySelector('[data-testid="federated-topology-stage"]');
       if (el) {
@@ -162,7 +182,7 @@ try {
     await saveShot(page, '03_live_execution_trace.png');
   }
 
-  // 6. Trigger Tamper Check simulation for 05_multi_hop_receipt.png (clean Peer column + Kestrel steps + Tamper alert!)
+  // 6. Trigger Tamper Check simulation for 05_multi_hop_receipt.png
   await page.click('[data-testid="toggle-tamper-btn"]');
   const tamperKind = await page.getAttribute('[data-testid="verify-receipt-status"]', 'data-verify-kind');
   assert(tamperKind === 'tampered', `Expected tampered state, got ${tamperKind}`);
@@ -171,7 +191,7 @@ try {
     await page.evaluate(() => {
       const table = document.querySelector('[data-testid="findings-table"]');
       if (table) {
-        const top = table.getBoundingClientRect().top + window.scrollY - 120;
+        const top = table.getBoundingClientRect().top + window.scrollY - 96;
         window.scrollTo({ top, behavior: 'instant' });
       }
     });
@@ -215,7 +235,19 @@ try {
   await page.click('[data-testid="clear-byok-btn"]');
   await page.click('[data-testid="close-inference-drawer"]');
 
-  // 9. Mobile 390px viewport responsive check + screenshot
+  // 9. Verify closed peer_policy blocks external ?peer= URL param fail-closed!
+  const blockedPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await blockedPage.goto(`${hubServer.origin}/?peer=${encodeURIComponent('https://rogue-unlisted.example/evil_net')}`, {
+    waitUntil: 'networkidle',
+  });
+  await blockedPage.waitForSelector('[data-testid="policy-block-banner"]');
+  await blockedPage.click('[data-testid="review-and-run-btn"]');
+  await blockedPage.waitForSelector('[data-outcome-status="error"]');
+  const blockedText = await blockedPage.textContent('[data-testid="outcome-summary-text"]');
+  assert(blockedText?.includes('not in allowed_peers'), `Expected fail-closed closed policy block, got ${blockedText}`);
+  await blockedPage.close();
+
+  // 10. Mobile 390px viewport responsive check + screenshot
   const mobilePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await mobilePage.goto(`${hubServer.origin}/`, { waitUntil: 'networkidle' });
   await mobilePage.waitForSelector('[data-testid="orchestration-proposal"]');
@@ -234,7 +266,7 @@ try {
   assert(pageErrors.length === 0, `Uncaught page errors found: ${pageErrors.join('; ')}`);
 
   console.log(
-    `E2E PASS: V3 3-origin multi-hop flow verified (${hubServer.origin} -> ${veritasServer.origin} -> ${kestrelServer.origin}), SVG Topology + Peer No-Wrap + Markdown Export + Offline Verifier + Live Spec Auditor PASS, 0 console errors.`
+    `E2E PASS: V3.1 3-origin multi-hop flow verified (${hubServer.origin} -> ${veritasServer.origin} -> ${kestrelServer.origin}), nsdeploy-actions-v1 + 5 EU-AI-Act clauses + Closed-Policy Block + Offline Verifier + Live Spec Auditor PASS, 0 console errors.`
   );
 } finally {
   await browser.close();

@@ -232,3 +232,81 @@ export function ExportConfirmDialog({
     </dialog>
   );
 }
+
+interface McpConsentDialogProps {
+  endpointOrigin: string | null;
+  onDecide: (approved: boolean) => void;
+}
+
+export function McpConsentDialog({ endpointOrigin, onDecide }: McpConsentDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (endpointOrigin) {
+      if (!dialog.open) {
+        dialog.returnValue = '';
+        dialog.showModal();
+      }
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [endpointOrigin]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const handleClose = () => {
+      const value = dialog.returnValue;
+      dialog.returnValue = '';
+      if (!endpointOrigin) return;
+      onDecide(value === 'approve');
+    };
+    dialog.addEventListener('close', handleClose);
+    return () => dialog.removeEventListener('close', handleClose);
+  }, [endpointOrigin, onDecide]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="meridian-dialog"
+      aria-labelledby={titleId}
+      data-testid="mcp-consent-dialog"
+    >
+      {endpointOrigin && (
+        <>
+          <div className="dialog-head">
+            <h1 id={titleId} className="dialog-title">
+              Approve third-party MCP endpoint probe
+            </h1>
+            <p className="dialog-subtitle">
+              Per MVP Profile 0.3, contacting a third-party MCP origin requires explicit visitor approval. Zero caller BYOK keys or cookies will be forwarded.
+            </p>
+          </div>
+          <div className="dialog-body">
+            <div className="dialog-fact-grid">
+              <div className="dialog-fact-row">
+                <span className="dialog-fact-label">Target MCP origin</span>
+                <span className="mono">{endpointOrigin}</span>
+              </div>
+              <div className="dialog-fact-row">
+                <span className="dialog-fact-label">Credential boundary</span>
+                <span className="mono">credentials: omit · 0 BYOK keys</span>
+              </div>
+            </div>
+          </div>
+          <form method="dialog" className="dialog-actions">
+            <button type="submit" value="decline" className="btn" autoFocus data-testid="mcp-consent-decline-btn">
+              Decline (Fail Closed)
+            </button>
+            <button type="submit" value="approve" className="btn btn-primary" data-testid="mcp-consent-approve-btn">
+              Allow MCP Probe
+            </button>
+          </form>
+        </>
+      )}
+    </dialog>
+  );
+}

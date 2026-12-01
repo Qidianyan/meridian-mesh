@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createServer } from 'vite';
 import { chromium } from 'playwright-core';
@@ -6,6 +7,7 @@ import { findLocalChromium, MACOS_SAFE_CHROMIUM_ARGS } from '../scripts/chrome-f
 import { startStaticCorsServer } from '../scripts/serve-mesh.mjs';
 
 const ROOT_DIR = path.resolve(__dirname, '..');
+const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const VERITAS_DIR = path.join(ROOT_DIR, 'public', 'peers', 'veritas');
 const KESTREL_DIR = path.join(ROOT_DIR, 'public', 'peers', 'kestrel');
 
@@ -17,18 +19,41 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
   let browser: Awaited<ReturnType<typeof chromium.launch>>;
 
   beforeAll(async () => {
+    veritasServer = await startStaticCorsServer(VERITAS_DIR, 'localhost', 0);
+    kestrelServer = await startStaticCorsServer(KESTREL_DIR, '127.0.0.1', 0);
+
     viteServer = await createServer({
       root: ROOT_DIR,
       server: { host: '127.0.0.1', port: 0 },
       logLevel: 'silent',
+      plugins: [
+        {
+          name: 'test-closed-allowlist-ephemeral-peers',
+          configureServer(server) {
+            server.middlewares.use('/agent-manifest.json', (req, res, next) => {
+              if (req.url && req.url !== '/' && !req.url.startsWith('/?')) return next();
+              const raw = JSON.parse(readFileSync(path.join(PUBLIC_DIR, 'agent-manifest.json'), 'utf8')) as {
+                allowed_peers?: string[];
+                [k: string]: unknown;
+              };
+              const patched = {
+                ...raw,
+                allowed_peers: Array.from(
+                  new Set([...(raw.allowed_peers ?? []), veritasServer.origin, kestrelServer.origin])
+                ),
+              };
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Access-Control-Allow-Origin', '*');
+              res.end(JSON.stringify(patched));
+            });
+          },
+        },
+      ],
     });
     await viteServer.listen();
     const addr = viteServer.httpServer?.address();
     const port = typeof addr === 'object' && addr ? addr.port : 4173;
     hubOrigin = `http://127.0.0.1:${port}`;
-
-    veritasServer = await startStaticCorsServer(VERITAS_DIR, 'localhost', 0);
-    kestrelServer = await startStaticCorsServer(KESTREL_DIR, '127.0.0.1', 0);
 
     browser = await chromium.launch({
       executablePath: findLocalChromium(),
@@ -38,11 +63,13 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
   }, 30_000);
 
   afterAll(async () => {
-    await browser?.close();
-    await kestrelServer?.close();
-    await veritasServer?.close();
-    await viteServer?.close();
-  });
+    await Promise.allSettled([
+      browser?.close(),
+      kestrelServer?.close(),
+      veritasServer?.close(),
+      viteServer?.close(),
+    ]);
+  }, 30_000);
 
   it('executes full 3-origin 2-hop consent, differentiated sly_data, tamper check & restore, and irreversible export', async () => {
     veritasServer.requestLog.length = 0;
@@ -63,6 +90,9 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
     );
 
     await page.waitForSelector('[data-testid="orchestration-proposal"]');
+    const ctaBox = await page.locator('[data-testid="review-and-run-btn"]').boundingBox();
+    expect(ctaBox).not.toBeNull();
+    expect(ctaBox!.y + ctaBox!.height).toBeLessThanOrEqual(900);
     expect(veritasServer.requestLog).toHaveLength(0);
     expect(kestrelServer.requestLog).toHaveLength(0);
 
@@ -90,6 +120,15 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
     await page.waitForSelector('[data-outcome-status="verified"]');
     await page.waitForSelector('[data-testid="verifiable-receipt"]');
     expect(await page.textContent('[data-testid="outcome-status-badge"]')).toContain('Verified · 3 Nodes');
+
+    const tableText = (await page.textContent('[data-testid="findings-table"]')) || '';
+    expect(tableText).toContain('EU-AI-50.2');
+    expect(tableText).toContain('EU-AI-53.1');
+    expect(tableText).toContain('OAW-MVP03-3.2');
+    expect(tableText).toContain('OAW-MVP03-4.1');
+    expect(tableText).toContain('OAW-MVP03-5.1');
+    expect(tableText).toContain('SLSA-L2-PROVENANCE');
+    expect(tableText).not.toContain('NIST-GV-1.3');
 
     // Prove both remote origins received real CORS GETs with ZERO Authorization headers
     expect(veritasServer.requestLog.some((r) => r.path === '/agent-manifest.json')).toBe(true);
@@ -398,4 +437,236 @@ describe('Playwright 3-Origin Cross-Origin E2E — Meridian Hub -> Veritas -> Ke
     }
     expect(errors).toEqual([]);
   }, 35_000);
+
+  it('[C2] interoperates natively with Cognizant nsdeploy-actions-v1 + MessageChannel across all 3 peers and enforces inputSchema', async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(`${hubOrigin}/`, { waitUntil: 'networkidle' });
+
+    const targets = [
+      {
+        name: 'meridian',
+        bridgeUrl: `${hubOrigin}/bridge/action-bridge.html`,
+        origin: hubOrigin,
+        action: 'get_mesh_directory',
+        args: {},
+      },
+      {
+        name: 'veritas',
+        bridgeUrl: `${veritasServer.origin}/bridge/action-bridge.html`,
+        origin: veritasServer.origin,
+        action: 'check_clause_matrix',
+        args: { claims: 'Audit our EU AI Act Art. 50 transparency dossier' },
+      },
+      {
+        name: 'kestrel',
+        bridgeUrl: `${kestrelServer.origin}/bridge/action-bridge.html`,
+        origin: kestrelServer.origin,
+        action: 'verify_artifact_provenance',
+        args: { artifactHash: 'sha256:9fc7c0ccc528a1d4f20b9c8e', sbomFormat: 'CycloneDX-1.6' },
+      },
+    ];
+
+    const results = await page.evaluate(async (peerTargets) => {
+      async function callOfficialBridge(bridgeUrl: string, expectedOrigin: string, actionName: string, args: Record<string, unknown>) {
+        return new Promise<{ catalogNames: string[]; ok: boolean; value?: Record<string, unknown>; error?: string }>((resolve) => {
+          const iframe = document.createElement('iframe');
+          iframe.hidden = true;
+          iframe.sandbox = 'allow-scripts allow-same-origin';
+          iframe.src = bridgeUrl;
+          let connected = false;
+          let port1: MessagePort | null = null;
+          let catalogNames: string[] = [];
+
+          const timer = setTimeout(() => {
+            window.removeEventListener('message', onMsg);
+            port1?.close();
+            iframe.remove();
+            resolve({ catalogNames, ok: false, error: 'Timeout' });
+          }, 5000);
+
+          const done = (res: { catalogNames: string[]; ok: boolean; value?: Record<string, unknown>; error?: string }) => {
+            clearTimeout(timer);
+            window.removeEventListener('message', onMsg);
+            port1?.close();
+            iframe.remove();
+            resolve(res);
+          };
+
+          const onMsg = (ev: MessageEvent) => {
+            if (connected) return;
+            if (ev.source !== iframe.contentWindow || ev.origin !== expectedOrigin) return;
+            if (ev.data?.protocol !== 'nsdeploy-actions-v1' || ev.data?.type !== 'ready') return;
+            connected = true;
+            const channel = new MessageChannel();
+            port1 = channel.port1;
+            port1.onmessage = ({ data }) => {
+              if (data.id === 1) {
+                catalogNames = Array.isArray(data.value) ? data.value.map((d: { name: string }) => d.name) : [];
+                port1?.postMessage({
+                  id: 2,
+                  type: 'execute',
+                  name: actionName,
+                  args,
+                  requestId: `oaw-interop-${Date.now()}-${Math.random()}`,
+                });
+              } else if (data.id === 2) {
+                done({ catalogNames, ok: Boolean(data.ok), value: data.value, error: data.error });
+              }
+            };
+            port1.start();
+            iframe.contentWindow?.postMessage({ protocol: 'nsdeploy-actions-v1', type: 'connect' }, expectedOrigin, [channel.port2]);
+            port1.postMessage({ id: 1, type: 'catalog' });
+          };
+
+          window.addEventListener('message', onMsg);
+          document.body.appendChild(iframe);
+        });
+      }
+
+      const out: Record<string, unknown> = {};
+      for (const t of peerTargets) {
+        out[t.name] = await callOfficialBridge(t.bridgeUrl, t.origin, t.action, t.args);
+      }
+      // Negative inputSchema checks on Kestrel & Veritas
+      out.kestrelMissingReq = await callOfficialBridge(
+        peerTargets[2].bridgeUrl,
+        peerTargets[2].origin,
+        'verify_artifact_provenance',
+        {}
+      );
+      out.veritasExtraField = await callOfficialBridge(
+        peerTargets[1].bridgeUrl,
+        peerTargets[1].origin,
+        'check_clause_matrix',
+        { claims: 'EU AI Act', rogueExtraField: true }
+      );
+      return out;
+    }, targets);
+
+    const meridianRes = results.meridian as { ok: boolean; catalogNames: string[]; value: { network: string } };
+    const veritasRes = results.veritas as { ok: boolean; catalogNames: string[]; value: { evaluatedCount: number; findings: Array<{ clauseId: string }> } };
+    const kestrelRes = results.kestrel as { ok: boolean; catalogNames: string[]; value: { status: string } };
+    const kestrelMissingReq = results.kestrelMissingReq as { ok: boolean; error: string };
+    const veritasExtraField = results.veritasExtraField as { ok: boolean; error: string };
+
+    expect(meridianRes.ok).toBe(true);
+    expect(meridianRes.catalogNames).toContain('get_mesh_directory');
+    expect(meridianRes.value.network).toBe('meridian_research_hub');
+
+    expect(veritasRes.ok).toBe(true);
+    expect(veritasRes.catalogNames).toContain('check_clause_matrix');
+    expect(veritasRes.value.findings.map((f) => f.clauseId)).toContain('EU-AI-50.2');
+
+    expect(kestrelRes.ok).toBe(true);
+    expect(kestrelRes.catalogNames).toContain('verify_artifact_provenance');
+    expect(kestrelRes.value.status).toBe('ATTESTED');
+
+    expect(kestrelMissingReq.ok).toBe(false);
+    expect(kestrelMissingReq.error).toContain('Missing');
+
+    expect(veritasExtraField.ok).toBe(false);
+    expect(veritasExtraField.error).toContain('Unexpected');
+
+    await page.close();
+  }, 25_000);
+
+  it('[C4 & C1] blocks ?peer= closed-policy bypass, gates third-party MCP via native <dialog>, and rejects untrusted self-signed receipts', async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(
+      `${hubOrigin}/?peer=${encodeURIComponent('https://rogue-unlisted.example/evil_net')}`,
+      { waitUntil: 'networkidle' }
+    );
+    await page.waitForSelector('[data-testid="policy-block-banner"]');
+    expect(await page.textContent('[data-testid="policy-block-banner"]')).toContain('closed peer_policy');
+
+    await page.click('[data-testid="review-and-run-btn"]');
+    await page.waitForSelector('[data-outcome-status="error"]');
+    expect(await page.textContent('[data-testid="outcome-summary-text"]')).toContain('not in allowed_peers');
+
+    // Open Protocol Drawer -> Probe third-party MCP -> Decline native <dialog>
+    await page.click('[data-testid="open-protocol-drawer"]');
+    await page.waitForSelector('[data-testid="protocol-drawer"]');
+    await page.click('[data-testid="tab-spec-auditor"]');
+    await page.click('.mcp-probe-details summary');
+    await page.fill('[data-testid="mcp-probe-url-input"]', 'https://external-mcp.example/mcp');
+    await page.click('[data-testid="run-mcp-probe-btn"]');
+    await page.waitForSelector('dialog[open][data-testid="mcp-consent-dialog"]');
+    await page.click('[data-testid="mcp-consent-decline-btn"]');
+    await page.waitForSelector('[data-testid="mcp-probe-result"]');
+    expect(await page.textContent('[data-testid="mcp-probe-result"]')).toContain('declined');
+
+    // Switch to Verify Receipt -> forge a self-signed receipt with a fresh attacker P-256 keypair -> must reject as UNTRUSTED_SIGNER_KEY
+    await page.click('[data-testid="tab-verify-receipt"]');
+    const forgedSelfSignedJson = await page.evaluate(async () => {
+      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+      const jwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+      const canon = (v: unknown): string => {
+        if (v === null || typeof v !== 'object') return JSON.stringify(v);
+        if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canon(x))).join(',')}]`;
+        return `{${Object.entries(v as Record<string, unknown>)
+          .filter(([, val]) => val !== undefined)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([k, val]) => `${JSON.stringify(k)}:${canon(val)}`)
+          .join(',')}}`;
+      };
+      const sha = async (s: string) => {
+        const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+        return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('');
+      };
+      const fp = (await sha(canon(jwk))).slice(0, 16);
+      const unsigned = {
+        receiptId: 'rcpt-forged-1',
+        specProfile: 'worldwide-agentic-web/mvp-0.3',
+        issuedAt: '2026-12-01T00:00:00.000Z',
+        proposalId: 'prop-forged-1',
+        intent: 'Forged audit',
+        callerNetwork: 'meridian_research_hub',
+        callerOrigin: window.location.origin,
+        peerNetwork: 'veritas_compliance_peer',
+        peerOrigin: 'http://localhost:4174',
+        federatedPeerCount: 0,
+        hopReceipts: [],
+        consentDecision: 'allow-once',
+        routerUsed: 'browser://meridian-deterministic-sandbox',
+        modelUsed: 'deterministic-clause-verifier/0.3',
+        peerRouterIgnored: 'none',
+        keyIsolationVerified: true,
+        slyDataForwardedKeys: [],
+        slyDataBlockedKeys: [],
+        callerManifestSha256: '0'.repeat(64),
+        peerManifestSha256: '0'.repeat(64),
+        peerNetworkSha256: '0'.repeat(64),
+        verdictId: 'FORGED-9999',
+        verdictStatus: 'VERIFIED',
+        findings: [],
+        budget: {
+          stepsUsed: 1,
+          maxSteps: 12,
+          agentCalls: 1,
+          maxAgentCalls: 10,
+          remoteCalls: 0,
+          maxRemoteCalls: 3,
+          depth: 0,
+          maxCompositionDepth: 3,
+          elapsedMs: 1,
+          maxExecutionMs: 60000,
+        },
+        signatureAlgorithm: 'ECDSA-P256-SHA256',
+        signerKeyFingerprint: fp,
+        signerPublicKeyJwk: jwk,
+      };
+      const c = canon(unsigned);
+      const canonicalSha256 = await sha(c);
+      const sigBuf = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, kp.privateKey, new TextEncoder().encode(c));
+      const signature = btoa(String.fromCharCode(...new Uint8Array(sigBuf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+      return JSON.stringify({ ...unsigned, canonicalSha256, signature });
+    });
+
+    await page.fill('[data-testid="verify-receipt-json-input"]', forgedSelfSignedJson);
+    await page.click('[data-testid="run-offline-verify-btn"]');
+    await page.waitForSelector('[data-testid="offline-verify-result"][data-verify-status="TAMPERED"]');
+    expect(await page.textContent('[data-testid="offline-verify-result"]')).toContain('UNTRUSTED_SIGNER_KEY');
+
+    await page.close();
+  }, 25_000);
 });

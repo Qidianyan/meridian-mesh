@@ -4,7 +4,9 @@ import {
   createForgedDigestReceiptCopy,
   createOfflineTamperedSampleReceipt,
   createTamperedReceiptCopy,
+  getSessionTrustAnchors,
   verifyImportedReceiptJson,
+  type TrustedSignersInput,
 } from '../runtime/receipt';
 import type {
   ImportedReceiptVerificationResult,
@@ -23,6 +25,7 @@ interface ProtocolDrawerProps {
   open: boolean;
   onClose: () => void;
   callerNode: LoadedCallerNode | null;
+  trustedSigners?: TrustedSignersInput | null;
   peerArtifacts: PeerArtifactBundle[];
   networkLogs: NetworkLogEntry[];
   currentReceipt: VerifiableReceipt | null;
@@ -40,6 +43,7 @@ export function ProtocolDrawer({
   open,
   onClose,
   callerNode,
+  trustedSigners,
   peerArtifacts,
   networkLogs,
   currentReceipt,
@@ -61,6 +65,10 @@ export function ProtocolDrawer({
   const [probingMcp, setProbingMcp] = useState(false);
 
   const [receiptJsonInput, setReceiptJsonInput] = useState('');
+  const [trustedAnchorInput, setTrustedAnchorInput] = useState(
+    () => trustedSigners?.trustedKeyFingerprints?.[0] ?? ''
+  );
+  const [trustedAnchorTouched, setTrustedAnchorTouched] = useState(false);
   const [offlineResult, setOfflineResult] = useState<ImportedReceiptVerificationResult | null>(null);
   const [verifyingOffline, setVerifyingOffline] = useState(false);
 
@@ -70,6 +78,13 @@ export function ProtocolDrawer({
   useEffect(() => {
     setAuditUrl(veritasQuickUrl);
   }, [veritasQuickUrl]);
+
+  useEffect(() => {
+    const defaultFp = trustedSigners?.trustedKeyFingerprints?.[0];
+    if (defaultFp && !trustedAnchorTouched) {
+      setTrustedAnchorInput(defaultFp);
+    }
+  }, [trustedAnchorTouched, trustedSigners]);
 
   useEffect(() => {
     if (callerNode?.origin) {
@@ -101,11 +116,30 @@ export function ProtocolDrawer({
     }
   };
 
+  const resolveOfflineTrustAnchors = async (): Promise<TrustedSignersInput | undefined> => {
+    const trimmed = trustedAnchorInput.trim();
+    if (!trimmed) return undefined;
+    const sessionAnchors = trustedSigners ?? (await getSessionTrustAnchors(callerNode?.origin));
+    if (sessionAnchors.trustedKeyFingerprints?.includes(trimmed)) {
+      return sessionAnchors;
+    }
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsedJwk = JSON.parse(trimmed) as JsonWebKey;
+        return { trustedPublicKeysJwk: [parsedJwk] };
+      } catch {
+        return undefined;
+      }
+    }
+    return { trustedKeyFingerprints: [trimmed] };
+  };
+
   const runOfflineVerify = async (rawPayload?: string) => {
     const text = rawPayload ?? receiptJsonInput;
     setVerifyingOffline(true);
     try {
-      const res = await verifyImportedReceiptJson(text);
+      const anchors = await resolveOfflineTrustAnchors();
+      const res = await verifyImportedReceiptJson(text, anchors);
       setOfflineResult(res);
     } finally {
       setVerifyingOffline(false);
@@ -449,6 +483,24 @@ export function ProtocolDrawer({
                 >
                   Load Forged-Hash Sample
                 </button>
+              </div>
+
+              <div className="field-group">
+                <label htmlFor="trusted-signer-anchor" className="field-label">
+                  Pinned Trusted Signer (ECDSA P-256 Fingerprint or Public JWK)
+                </label>
+                <input
+                  id="trusted-signer-anchor"
+                  className="field-input mono"
+                  type="text"
+                  value={trustedAnchorInput}
+                  onChange={(e) => {
+                    setTrustedAnchorTouched(true);
+                    setTrustedAnchorInput(e.target.value);
+                  }}
+                  placeholder="16-char key fingerprint or public JWK JSON (required; empty fails closed)"
+                  data-testid="trusted-signer-input"
+                />
               </div>
 
               <div className="field-group">

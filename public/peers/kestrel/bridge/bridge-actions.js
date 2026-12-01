@@ -44,7 +44,7 @@ export function registerActions(registry) {
 
   registry.register({
     name: 'verify_artifact_provenance',
-    description: 'Validate forwarded artifact_hash and sbom_format against Kestrel SLSA/SBOM rules.',
+    description: 'Validate forwarded artifactHash and sbomFormat against Kestrel SLSA/SBOM rules.',
     effect: 'read',
     availability: 'bridge',
     callerOrigins: ['*'],
@@ -52,26 +52,42 @@ export function registerActions(registry) {
       type: 'object',
       required: ['artifactHash'],
       properties: {
-        artifactHash: { type: 'string', description: 'SHA-256 hex digest of artifact under attestation.' },
-        sbomFormat: { type: 'string', description: 'SBOM schema label such as CycloneDX-1.6.' },
+        artifactHash: { type: 'string', minLength: 1, description: 'SHA-256 hex digest of artifact under attestation.' },
+        sbomFormat: { type: 'string', minLength: 1, description: 'SBOM schema label such as CycloneDX-1.6.' },
       },
       additionalProperties: false,
     },
     async execute(args) {
       const rawHash = String(args.artifactHash ?? args.artifact_hash ?? '').trim();
       const hexBody = rawHash.replace(/^sha256:/i, '');
-      const validHex = /^[a-f0-9]{16,64}$/i.test(hexBody);
-      return {
-        ok: validHex,
-        status: validHex ? 'ATTESTED' : 'REJECTED',
-        attestationId: `KESTREL-${(hexBody.slice(0, 8) || '00000000').toUpperCase()}`,
-        sbomFormat: String(args.sbomFormat ?? args.sbom_format ?? 'CycloneDX-1.6'),
-        checks: SBOM_PROFILES.map((p) => ({
+      const validHex = /^sha256:/i.test(rawHash)
+        ? /^[a-f0-9]{16,64}$/i.test(hexBody)
+        : /^[a-f0-9]{16,64}$/i.test(hexBody);
+      const sbomFormat = String(args.sbomFormat ?? args.sbom_format ?? 'CycloneDX-1.6').trim();
+      const validSbom = /^(CycloneDX|SPDX)/i.test(sbomFormat);
+      const checks = SBOM_PROFILES.map((p) => {
+        if (p.id === 'SBOM-CDX-1.6') {
+          return {
+            clauseId: p.id,
+            framework: p.framework,
+            title: p.title,
+            status: validHex && validSbom ? 'PASS' : 'FAIL',
+          };
+        }
+        return {
           clauseId: p.id,
           framework: p.framework,
           title: p.title,
           status: validHex ? 'PASS' : 'FAIL',
-        })),
+        };
+      });
+      const allPass = checks.every((c) => c.status === 'PASS');
+      return {
+        ok: allPass,
+        status: allPass ? 'ATTESTED' : 'REJECTED',
+        attestationId: `KESTREL-${(hexBody.slice(0, 8) || '00000000').toUpperCase()}`,
+        sbomFormat,
+        checks,
       };
     },
   });

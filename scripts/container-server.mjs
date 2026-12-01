@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -18,6 +20,16 @@ const MIME_TYPES = {
 
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MCP_VERSION = '2025-06-18';
+const MAX_MCP_BODY_BYTES = 1_048_576; // 1 MiB
+const MAX_WS_FRAME_BYTES = 64 * 1024; // 64 KiB
+const MAX_WS_BUFFER_BYTES = 256 * 1024; // 256 KiB
+
+class PayloadTooLargeError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'PayloadTooLargeError';
+  }
+}
 
 function corsHeaders(extra = {}) {
   return {
@@ -29,32 +41,70 @@ function corsHeaders(extra = {}) {
   };
 }
 
-function encodeWsTextFrame(text) {
-  const payload = Buffer.from(text, 'utf8');
+function encodeWsFrame(opcode, payloadBuffer) {
+  const payload = Buffer.isBuffer(payloadBuffer) ? payloadBuffer : Buffer.from(payloadBuffer);
   const len = payload.length;
+  const firstByte = 0x80 | (opcode & 0x0f);
   let header;
   if (len < 126) {
     header = Buffer.alloc(2);
-    header[0] = 0x81;
+    header[0] = firstByte;
     header[1] = len;
   } else if (len < 65536) {
     header = Buffer.alloc(4);
-    header[0] = 0x81;
+    header[0] = firstByte;
     header[1] = 126;
     header.writeUInt16BE(len, 2);
   } else {
     header = Buffer.alloc(10);
-    header[0] = 0x81;
+    header[0] = firstByte;
     header[1] = 127;
     header.writeBigUInt64BE(BigInt(len), 2);
   }
   return Buffer.concat([header, payload]);
 }
 
+function encodeWsTextFrame(text) {
+  return encodeWsFrame(0x1, Buffer.from(text, 'utf8'));
+}
+
+function encodeWsCloseFrame(code, reason = '') {
+  const reasonBuf = Buffer.from(reason, 'utf8').subarray(0, 123);
+  const payload = Buffer.alloc(2 + reasonBuf.length);
+  payload.writeUInt16BE(code, 0);
+  reasonBuf.copy(payload, 2);
+  return encodeWsFrame(0x8, payload);
+}
+
+function sendWsClose(socket, code, reason = '') {
+  try {
+    if (socket.writable && !socket.destroyed) {
+      socket.end(encodeWsCloseFrame(code, reason));
+    }
+  } catch {
+    // Ignore write errors on closing sockets.
+  }
+  setTimeout(() => {
+    if (!socket.destroyed) socket.destroy();
+  }, 20).unref?.();
+}
+
 function decodeWsClientFrame(buf) {
   if (buf.length < 2) return null;
+  const fin = (buf[0] & 0x80) !== 0;
+  const rsv = buf[0] & 0x70;
+  if (rsv !== 0) {
+    return { protocolError: 1002, reason: 'Unsupported non-zero WebSocket RSV bits.' };
+  }
   const opcode = buf[0] & 0x0f;
   const masked = (buf[1] & 0x80) !== 0;
+  if (!masked) {
+    return {
+      protocolError: 1002,
+      reason: 'RFC 6455 Section 5.1 violation: client frames MUST be masked.',
+    };
+  }
+
   let offset = 2;
   let len = buf[1] & 0x7f;
   if (len === 126) {
@@ -63,40 +113,121 @@ function decodeWsClientFrame(buf) {
     offset = 4;
   } else if (len === 127) {
     if (buf.length < 10) return null;
-    len = Number(buf.readBigUInt64BE(2));
+    const bigLen = buf.readBigUInt64BE(2);
+    if (bigLen > BigInt(MAX_WS_FRAME_BYTES)) {
+      return { protocolError: 1009, reason: 'WebSocket frame exceeds 64 KiB limit.' };
+    }
+    len = Number(bigLen);
     offset = 10;
   }
-  const maskLen = masked ? 4 : 0;
-  if (buf.length < offset + maskLen + len) return null;
-  const mask = masked ? buf.subarray(offset, offset + 4) : null;
-  offset += maskLen;
-  const data = Buffer.alloc(len);
-  for (let i = 0; i < len; i += 1) {
-    data[i] = mask ? buf[offset + i] ^ mask[i % 4] : buf[offset + i];
+
+  const isControl = opcode >= 0x8;
+  if (isControl) {
+    if (!fin || len > 125) {
+      return {
+        protocolError: 1002,
+        reason: 'RFC 6455 control frames must have FIN=1 and payload <= 125 bytes.',
+      };
+    }
+    if (opcode !== 0x8 && opcode !== 0x9 && opcode !== 0xa) {
+      return { protocolError: 1002, reason: `Unsupported control opcode 0x${opcode.toString(16)}.` };
+    }
+  } else if (opcode !== 0x0 && opcode !== 0x1 && opcode !== 0x2) {
+    return { protocolError: 1002, reason: `Unsupported data opcode 0x${opcode.toString(16)}.` };
   }
-  return { opcode, text: data.toString('utf8'), bytesRead: offset + len };
+
+  if (len > MAX_WS_FRAME_BYTES) {
+    return { protocolError: 1009, reason: 'WebSocket frame exceeds 64 KiB limit.' };
+  }
+
+  if (buf.length < offset + 4 + len) return null;
+  const mask = buf.subarray(offset, offset + 4);
+  offset += 4;
+  const payload = Buffer.alloc(len);
+  for (let i = 0; i < len; i += 1) {
+    payload[i] = buf[offset + i] ^ mask[i % 4];
+  }
+  return { fin, opcode, payload, text: payload.toString('utf8'), bytesRead: offset + len };
 }
 
-function readBody(req) {
+function readBody(req, maxBytes = MAX_MCP_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    req.on('data', (chunk) => {
+    let settled = false;
+
+    const cleanup = () => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+    };
+
+    const onData = (chunk) => {
+      if (settled) return;
       size += chunk.length;
-      if (size > 1_048_576) {
-        reject(new Error('Request body exceeds 1 MiB limit.'));
-        req.destroy();
+      if (size > maxBytes) {
+        settled = true;
+        cleanup();
+        req.resume();
+        reject(new PayloadTooLargeError(`Request body exceeds ${maxBytes} byte limit.`));
         return;
       }
       chunks.push(chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    };
+
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
   });
 }
 
 async function handleMcpPost(req, res, distRoot) {
-  const raw = await readBody(req);
+  let raw;
+  try {
+    raw = await readBody(req, MAX_MCP_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      res.writeHead(
+        413,
+        corsHeaders({
+          'Content-Type': 'application/json; charset=utf-8',
+          Connection: 'close',
+        })
+      );
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32000, message: err.message },
+        })
+      );
+      return;
+    }
+    res.writeHead(400, corsHeaders({ 'Content-Type': 'application/json; charset=utf-8' }));
+    res.end(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: 'Failed to read request body' },
+      })
+    );
+    return;
+  }
+
   let rpc;
   try {
     rpc = JSON.parse(raw);
@@ -240,9 +371,24 @@ export async function startContainerServer(options = {}) {
   const port = options.port ?? Number(process.env.PORT || 8080);
   const activeSockets = new Set();
 
-  const server = http.createServer(async (req, res) => {
+  async function handleRequest(req, res) {
     const rawUrl = req.url || '/';
-    const urlPath = new URL(rawUrl, 'http://localhost').pathname;
+    let urlPath;
+    let decoded;
+    try {
+      urlPath = new URL(rawUrl, 'http://localhost').pathname;
+      decoded = decodeURIComponent(urlPath);
+    } catch {
+      res.writeHead(400, corsHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
+      res.end('Bad Request');
+      return;
+    }
+
+    if (decoded.includes('\0')) {
+      res.writeHead(400, corsHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
+      res.end('Bad Request');
+      return;
+    }
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204, corsHeaders());
@@ -276,10 +422,9 @@ export async function startContainerServer(options = {}) {
       return;
     }
 
-    const decoded = decodeURIComponent(urlPath);
     let candidate = path.resolve(distRoot, `.${path.sep}${decoded}`);
     if (candidate !== distRoot && !candidate.startsWith(`${distRoot}${path.sep}`)) {
-      res.writeHead(403);
+      res.writeHead(403, corsHeaders());
       res.end('Forbidden');
       return;
     }
@@ -312,6 +457,18 @@ export async function startContainerServer(options = {}) {
       res.writeHead(404, corsHeaders());
       res.end('Not Found');
     }
+  }
+
+  const server = http.createServer((req, res) => {
+    void handleRequest(req, res).catch((err) => {
+      if (!res.headersSent) {
+        const status = err instanceof PayloadTooLargeError ? 413 : 500;
+        res.writeHead(status, corsHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
+        res.end(status === 413 ? 'Payload Too Large' : 'Internal Server Error');
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
   });
 
   server.on('connection', (socket) => {
@@ -320,12 +477,20 @@ export async function startContainerServer(options = {}) {
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const reqPath = new URL(req.url || '/', 'http://localhost').pathname;
-    const key = req.headers['sec-websocket-key'];
-    if (reqPath !== '/ws/telemetry' || !key) {
+    let reqPath;
+    try {
+      reqPath = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
       socket.destroy();
       return;
     }
+    const key = req.headers['sec-websocket-key'];
+    const upgradeHdr = String(req.headers.upgrade || '').toLowerCase();
+    if (reqPath !== '/ws/telemetry' || upgradeHdr !== 'websocket' || typeof key !== 'string' || !key.trim()) {
+      socket.destroy();
+      return;
+    }
+
     activeSockets.add(socket);
     socket.on('close', () => activeSockets.delete(socket));
     socket.on('end', () => socket.destroy());
@@ -333,7 +498,8 @@ export async function startContainerServer(options = {}) {
       activeSockets.delete(socket);
       socket.destroy();
     });
-    const accept = crypto.createHash('sha1').update(`${key}${WS_MAGIC}`).digest('base64');
+
+    const accept = crypto.createHash('sha1').update(`${key.trim()}${WS_MAGIC}`).digest('base64');
     socket.write(
       [
         'HTTP/1.1 101 Switching Protocols',
@@ -358,29 +524,130 @@ export async function startContainerServer(options = {}) {
     );
 
     let buffer = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
-    socket.on('data', (chunk) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      while (true) {
+    let fragmentOpcode = null;
+    let fragments = [];
+    let fragmentBytes = 0;
+    let closed = false;
+
+    const processWsBuffer = () => {
+      while (!closed) {
         const frame = decodeWsClientFrame(buffer);
         if (!frame) break;
-        buffer = buffer.subarray(frame.bytesRead);
-        if (frame.opcode === 0x8) {
-          socket.end();
-          socket.destroy();
+        if ('protocolError' in frame && frame.protocolError) {
+          closed = true;
+          sendWsClose(socket, frame.protocolError, frame.reason);
           return;
         }
-        if (frame.opcode === 0x1) {
-          socket.write(
-            encodeWsTextFrame(
-              JSON.stringify({
-                type: 'telemetry.ack',
-                echo: frame.text,
-                timestamp: new Date().toISOString(),
-              })
-            )
-          );
+        buffer = buffer.subarray(frame.bytesRead);
+
+        if (frame.opcode === 0x8) {
+          let closeCode = 1000;
+          if (frame.payload.length >= 2) {
+            const receivedCode = frame.payload.readUInt16BE(0);
+            if (receivedCode >= 1000 && receivedCode <= 4999) {
+              closeCode = receivedCode;
+            }
+          }
+          closed = true;
+          sendWsClose(socket, closeCode, '');
+          return;
+        }
+
+        if (frame.opcode === 0x9) {
+          if (socket.writable && !socket.destroyed) {
+            socket.write(encodeWsFrame(0xa, frame.payload));
+          }
+          continue;
+        }
+
+        if (frame.opcode === 0xa) {
+          continue;
+        }
+
+        if (frame.opcode === 0x1 || frame.opcode === 0x2) {
+          if (fragmentOpcode !== null) {
+            closed = true;
+            sendWsClose(socket, 1002, 'Unexpected non-continuation frame during fragmented message.');
+            return;
+          }
+          if (frame.fin) {
+            if (frame.opcode === 0x1 && socket.writable && !socket.destroyed) {
+              socket.write(
+                encodeWsTextFrame(
+                  JSON.stringify({
+                    type: 'telemetry.ack',
+                    echo: frame.text,
+                    timestamp: new Date().toISOString(),
+                  })
+                )
+              );
+            }
+          } else {
+            fragmentOpcode = frame.opcode;
+            fragments = [frame.payload];
+            fragmentBytes = frame.payload.length;
+            if (fragmentBytes > MAX_WS_BUFFER_BYTES) {
+              closed = true;
+              sendWsClose(socket, 1009, 'Fragmented message exceeds buffer limit.');
+              return;
+            }
+          }
+          continue;
+        }
+
+        if (frame.opcode === 0x0) {
+          if (fragmentOpcode === null) {
+            closed = true;
+            sendWsClose(socket, 1002, 'Unexpected continuation frame without active fragment.');
+            return;
+          }
+          fragmentBytes += frame.payload.length;
+          if (fragmentBytes > MAX_WS_BUFFER_BYTES) {
+            closed = true;
+            sendWsClose(socket, 1009, 'Fragmented message exceeds buffer limit.');
+            return;
+          }
+          fragments.push(frame.payload);
+          if (frame.fin) {
+            const fullPayload = Buffer.concat(fragments);
+            const activeOp = fragmentOpcode;
+            fragmentOpcode = null;
+            fragments = [];
+            fragmentBytes = 0;
+            if (activeOp === 0x1 && socket.writable && !socket.destroyed) {
+              socket.write(
+                encodeWsTextFrame(
+                  JSON.stringify({
+                    type: 'telemetry.ack',
+                    echo: fullPayload.toString('utf8'),
+                    timestamp: new Date().toISOString(),
+                  })
+                )
+              );
+            }
+          }
         }
       }
+    };
+
+    if (buffer.length > MAX_WS_BUFFER_BYTES) {
+      closed = true;
+      sendWsClose(socket, 1009, 'Initial WebSocket buffer exceeds limit.');
+      return;
+    }
+    if (buffer.length > 0) {
+      processWsBuffer();
+    }
+
+    socket.on('data', (chunk) => {
+      if (closed) return;
+      if (buffer.length + chunk.length > MAX_WS_BUFFER_BYTES) {
+        closed = true;
+        sendWsClose(socket, 1009, 'WebSocket read buffer limit exceeded.');
+        return;
+      }
+      buffer = Buffer.concat([buffer, chunk]);
+      processWsBuffer();
     });
   });
 
@@ -408,7 +675,16 @@ export async function startContainerServer(options = {}) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+function isMainEntry(metaUrl) {
+  if (!process.argv[1]) return false;
+  try {
+    return pathToFileURL(realpathSync(process.argv[1])).href === metaUrl;
+  } catch {
+    return pathToFileURL(path.resolve(process.argv[1])).href === metaUrl;
+  }
+}
+
+if (isMainEntry(import.meta.url)) {
   const srv = await startContainerServer();
   console.log(`Meridian Mesh container server listening on ${srv.origin} (MCP: /mcp, WS: /ws/telemetry, Health: /healthz)`);
 }
