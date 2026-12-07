@@ -73,6 +73,23 @@ export function IntentProposalStage({
     }
   };
 
+  const isLoopbackHost = (() => {
+    const origin = callerNode?.origin;
+    if (origin) {
+      try {
+        const host = new URL(origin).hostname.toLowerCase();
+        return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+      } catch {
+        // Fall back to window.location check below.
+      }
+    }
+    if (typeof window !== 'undefined') {
+      const host = window.location.hostname.toLowerCase();
+      return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+    }
+    return true;
+  })();
+
   const callerAlwaysBlocked = proposal
     ? proposal.hops[0]?.slyDataAudit.blockedKeys.filter(
         (key) => !proposal.hops.some((h) => h.slyDataAudit.allowedKeys.includes(key))
@@ -178,7 +195,9 @@ export function IntentProposalStage({
                 data-testid="peer-mode-select"
               >
                 <option value="cohosted">3-Node Mesh (Co-hosted)</option>
-                <option value="cross-origin">3-Node Mesh (4174 + 4175)</option>
+                {(isLoopbackHost || peerMode === 'cross-origin') && (
+                  <option value="cross-origin">3-Node Mesh (4174 + 4175)</option>
+                )}
                 {customPeerUrl && <option value="custom">3-Node Mesh (Live Origins)</option>}
               </select>
             </div>

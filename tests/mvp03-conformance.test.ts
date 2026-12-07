@@ -2525,6 +2525,7 @@ describe('T03 Zero-Defect Hardening — Red-Team Crypto, Zero-RCE, Policy Gates,
     });
     expect(helpOut.code).toBe(0);
     expect(helpOut.stdout).toContain('--audio');
+    expect(helpOut.stdout).toContain('--video');
     expect(helpOut.stdout).toContain('--out');
   });
 
@@ -2544,5 +2545,94 @@ describe('T03 Zero-Defect Hardening — Red-Team Crypto, Zero-RCE, Policy Gates,
     const bridgeCallerSrc = readFileSync(path.join(path.resolve(__dirname, '..'), 'src', 'runtime', 'actionBridge.ts'), 'utf8');
     expect(bridgeCallerSrc).toContain('MessageChannel');
     expect(bridgeCallerSrc).toContain('nsdeploy-actions-v1');
+  });
+
+  it('[Deploy] supports HEAD /healthz, 301 directory slash redirect, and hides local 4174/4175 option on public HTTPS hosts', async () => {
+    const { IntentProposalStage } = await import('../src/components/IntentProposalStage');
+    const { startContainerServer } = await import('../scripts/container-server.mjs');
+    const distDir = path.resolve(__dirname, '..', 'dist');
+    const srv = await startContainerServer({ distDir, host: '127.0.0.1', port: 0 });
+    try {
+      const headHealth = await fetch(`${srv.origin}/healthz`, { method: 'HEAD' });
+      expect(headHealth.status).toBe(200);
+      expect(headHealth.headers.get('access-control-allow-origin')).toBe('*');
+
+      const dirRedirect = await fetch(`${srv.origin}/peers/veritas?check=1`, { redirect: 'manual' });
+      expect(dirRedirect.status).toBe(301);
+      expect(dirRedirect.headers.get('location')).toBe('/peers/veritas/?check=1');
+    } finally {
+      await srv.close();
+    }
+
+    const baseProposal = {
+      proposalId: 'prop-public-https',
+      intent: 'Audit EU AI Act',
+      callerOrigin: 'https://meridian-mesh-oaw.onrender.com',
+      callerNetworkName: 'meridian_research_hub',
+      callerManifestSha256: 'abc1234567890def',
+      activeRouterLabel: 'Deterministic Protocol Sandbox (Zero-Key)',
+      activeRouterBaseUrl: 'browser://meridian-deterministic-sandbox',
+      budgetLimits: { maxSteps: 12, maxRemoteCalls: 3, maxCallsPerPeer: 2, maxCompositionDepth: 3, maxExecutionMs: 30000 },
+      hops: [],
+      peerOrigin: 'https://meridian-mesh-oaw.onrender.com',
+      peerNetworkUrl: 'https://meridian-mesh-oaw.onrender.com/peers/veritas/veritas_compliance_peer',
+      peerNetworkName: 'veritas_compliance_peer',
+      slyDataAudit: { allowedKeys: [], blockedKeys: [], forwarded: {} },
+    };
+
+    const publicHtml = renderToStaticMarkup(
+      createElement(IntentProposalStage, {
+        callerNode: {
+          origin: 'https://meridian-mesh-oaw.onrender.com',
+          baseUrl: 'https://meridian-mesh-oaw.onrender.com/',
+          manifest: { brand: 'Meridian Research Hub', networks: [{ name: 'meridian_research_hub', front_man: 'meridian_orchestrator', hocon: './meridian_research_hub.network.json' }] },
+          network: { tools: [] },
+          links: { version: 1, networks: {} },
+          manifestSha256: 'abc1234567890def',
+          logs: [],
+        } as never,
+        intentInput: 'Audit EU AI Act',
+        onIntentInputChange: () => undefined,
+        onCompileIntent: () => undefined,
+        proposal: baseProposal as never,
+        peerMode: 'cohosted',
+        customPeerUrl: '',
+        onSelectPeerMode: () => undefined,
+        onReviewAndRun: () => undefined,
+        isRunning: false,
+        allHopsTrusted: false,
+        anyHopTrusted: false,
+        onRevokeTrust: () => undefined,
+      })
+    );
+    expect(publicHtml).toContain('3-Node Mesh (Co-hosted)');
+    expect(publicHtml).not.toContain('4174 + 4175');
+
+    const localHtml = renderToStaticMarkup(
+      createElement(IntentProposalStage, {
+        callerNode: {
+          origin: 'http://127.0.0.1:4173',
+          baseUrl: 'http://127.0.0.1:4173/',
+          manifest: { brand: 'Meridian Research Hub', networks: [{ name: 'meridian_research_hub', front_man: 'meridian_orchestrator', hocon: './meridian_research_hub.network.json' }] },
+          network: { tools: [] },
+          links: { version: 1, networks: {} },
+          manifestSha256: 'abc1234567890def',
+          logs: [],
+        } as never,
+        intentInput: 'Audit EU AI Act',
+        onIntentInputChange: () => undefined,
+        onCompileIntent: () => undefined,
+        proposal: baseProposal as never,
+        peerMode: 'cohosted',
+        customPeerUrl: '',
+        onSelectPeerMode: () => undefined,
+        onReviewAndRun: () => undefined,
+        isRunning: false,
+        allHopsTrusted: false,
+        anyHopTrusted: false,
+        onRevokeTrust: () => undefined,
+      })
+    );
+    expect(localHtml).toContain('3-Node Mesh (4174 + 4175)');
   });
 });

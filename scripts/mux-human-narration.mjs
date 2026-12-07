@@ -23,7 +23,7 @@ const VIDEO_PATH = path.resolve(
 
 function printUsage() {
   console.log(
-    'Usage: node scripts/mux-human-narration.mjs --audio <human-voice.(m4a|wav|mp3)> [--out <output.mp4>]'
+    'Usage: node scripts/mux-human-narration.mjs --audio <human-voice.(m4a|wav|mp3)> [--video <input.mp4>] [--out <output.mp4>]'
   );
   console.log(
     '   or: node scripts/mux-human-narration.mjs <human-voice.(m4a|wav|mp3)> [output.mp4]'
@@ -37,6 +37,7 @@ if (args.includes('--help') || args.includes('-h')) {
 }
 
 let audioPath = '';
+let videoPath = VIDEO_PATH;
 let outPath = '';
 const positional = [];
 
@@ -47,6 +48,11 @@ for (let i = 0; i < args.length; i += 1) {
     i += 1;
   } else if (arg.startsWith('--audio=')) {
     audioPath = arg.slice('--audio='.length);
+  } else if (arg === '--video' || arg === '-v') {
+    videoPath = args[i + 1] ?? '';
+    i += 1;
+  } else if (arg.startsWith('--video=')) {
+    videoPath = arg.slice('--video='.length);
   } else if (arg === '--out' || arg === '-o') {
     outPath = args[i + 1] ?? '';
     i += 1;
@@ -72,8 +78,8 @@ if (!audioPath || !existsSync(audioPath)) {
   printUsage();
   process.exit(2);
 }
-if (!existsSync(VIDEO_PATH)) {
-  console.error(`Missing silent video master: ${VIDEO_PATH}`);
+if (!videoPath || !existsSync(videoPath)) {
+  console.error(`Missing input video master: ${videoPath}`);
   process.exit(1);
 }
 
@@ -82,7 +88,7 @@ execFileSync(
   [
     '-y',
     '-i',
-    VIDEO_PATH,
+    videoPath,
     '-i',
     audioPath,
     '-c:v',

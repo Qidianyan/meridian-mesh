@@ -74,7 +74,7 @@ docker build -t meridian-mesh . && docker run -p 8080:8080 meridian-mesh
 ### Verification & Media Commands
 
 ```bash
-# TypeScript check + 63 Vitest (53) & Chromium Playwright (10) tests + static build
+# TypeScript check + 64 Vitest (54) & Chromium Playwright (10) tests + static build
 npm run typecheck && npm test && npm run build
 
 # Official Open Agentic Web check_partner.mjs validation across all 3 origins (0 errors)

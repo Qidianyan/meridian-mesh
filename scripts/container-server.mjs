@@ -374,9 +374,12 @@ export async function startContainerServer(options = {}) {
   async function handleRequest(req, res) {
     const rawUrl = req.url || '/';
     let urlPath;
+    let urlSearch;
     let decoded;
     try {
-      urlPath = new URL(rawUrl, 'http://localhost').pathname;
+      const parsedRawUrl = new URL(rawUrl, 'http://localhost');
+      urlPath = parsedRawUrl.pathname;
+      urlSearch = parsedRawUrl.search;
       decoded = decodeURIComponent(urlPath);
     } catch {
       res.writeHead(400, corsHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
@@ -399,14 +402,16 @@ export async function startContainerServer(options = {}) {
     if (urlPath === '/healthz') {
       res.writeHead(200, corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }));
       res.end(
-        JSON.stringify({
-          ok: true,
-          service: 'meridian-mesh',
-          specProfile: 'worldwide-agentic-web/mvp-0.3',
-          nodes: ['meridian_research_hub', 'veritas_compliance_peer', 'kestrel_provenance_peer'],
-          mcpEndpoint: '/mcp',
-          wsEndpoint: '/ws/telemetry',
-        })
+        req.method === 'HEAD'
+          ? ''
+          : JSON.stringify({
+              ok: true,
+              service: 'meridian-mesh',
+              specProfile: 'worldwide-agentic-web/mvp-0.3',
+              nodes: ['meridian_research_hub', 'veritas_compliance_peer', 'kestrel_provenance_peer'],
+              mcpEndpoint: '/mcp',
+              wsEndpoint: '/ws/telemetry',
+            })
       );
       return;
     }
@@ -439,6 +444,11 @@ export async function startContainerServer(options = {}) {
     }
 
     if (info.isDirectory()) {
+      if (!urlPath.endsWith('/')) {
+        res.writeHead(301, corsHeaders({ Location: `${urlPath}/${urlSearch}`, 'Cache-Control': 'no-store' }));
+        res.end();
+        return;
+      }
       candidate = path.join(candidate, 'index.html');
     }
 
